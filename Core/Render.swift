@@ -16,6 +16,7 @@ func cut(_ x: [Float], _ start: Double, _ end: Double) -> [Float] {
 /// 1トラック分の音を作る（音量・パンはまだ掛けない）
 func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem {
     var stem = Stem()
+    if t.mode == .items { return stem }
     if t.mode == .song {
         guard let song else { return stem }
         let shift = Int(t.offset * sampleRate)
@@ -38,7 +39,7 @@ func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem
                 if !hard || gap < len { len = gap; hard = true }
             }
             guard at >= 0, len > 0 else { continue }
-            let want = hard ? len + rel : voice.x.count
+            let want = hard ? (t.fadeOn ? len : len + rel) : voice.x.count
             let pitch = note.pitch + t.transpose
             let key = Key(pitch: t.mode == .oneShot ? 0 : pitch, length: want)
             let wave: [Float]
@@ -53,9 +54,11 @@ func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem
             let n = wave.count
             if stem.l.count < at + n { stem.l.append(contentsOf: [Float](repeating: 0, count: at + n - stem.l.count)) }
             let g = Float(note.velocity)
+            let (fi, fo) = fitted(t.fadeIn, t.fadeOut, Double(n) / sampleRate)
             stem.l.withUnsafeMutableBufferPointer { o in
                 for k in 0..<n {
-                    let e = min(1, Float(k + 1) / Float(att), Float(n - k) / Float(rel))
+                    let e = t.fadeOn ? Float(fadeGain(Double(k) / sampleRate, Double(n) / sampleRate, fi, fo))
+                                     : min(1, Float(k + 1) / Float(att), Float(n - k) / Float(rel))
                     o[at + k] += wave[k] * g * e
                 }
             }

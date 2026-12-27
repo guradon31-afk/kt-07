@@ -1,0 +1,430 @@
+import Foundation
+
+// MARK: フェード
+
+enum FadeShape: Int, Codable, CaseIterable, Identifiable {
+    case linear, fast, slow, fastSteep, slowSteep, s, sSteep
+    var id: Int { rawValue }
+    var label: String { ["直線", "早く立ち上がる", "ゆっくり立ち上がる", "急に立ち上がる", "最後に立ち上がる", "S字", "急なS字"][rawValue] }
+}
+
+struct Fade: Codable, Hashable {
+    var length = 0.01           // 秒
+    var shape = FadeShape.linear
+    var curve = 0.0             // -1（へこむ）〜 1（ふくらむ）
+
+    /// 進み具合0〜1に対する音量0〜1
+    func gain(_ x: Double) -> Double {
+        if x <= 0 { return 0 }
+        if x >= 1 { return 1 }
+        let u = curve == 0 ? x : pow(x, pow(4, -curve))
+        switch shape {
+        case .linear: return u
+        case .fast: return sin(u * .pi / 2)
+        case .slow: return 1 - cos(u * .pi / 2)
+        case .fastSteep: return 1 - pow(1 - u, 4)
+        case .slowSteep: return pow(u, 4)
+        case .s: return u * u * (3 - 2 * u)
+        case .sSteep: return u < 0.5 ? 8 * pow(u, 4) : 1 - 8 * pow(1 - u, 4)
+        }
+    }
+}
+
+/// アイテムより長いフェードは比率を保って縮める
+func fitted(_ i: Fade, _ o: Fade, _ length: Double) -> (Fade, Fade) {
+    var a = i, b = o
+    a.length = max(0, a.length); b.length = max(0, b.length)
+    let sum = a.length + b.length
+    if sum > length, sum > 0 { a.length *= length / sum; b.length *= length / sum }
+    return (a, b)
+}
+func fadeGain(_ t: Double, _ length: Double, _ i: Fade, _ o: Fade) -> Double {
+    (t < i.length ? i.gain(t / i.length) : 1) * (length - t < o.length ? o.gain((length - t) / o.length) : 1)
+}
+
+// MARK: アイテム
+
+enum ChannelMode: String, Codable, CaseIterable, Identifiable {
+    case normal, swap, mono, left, right
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .normal: return "通常"; case .swap: return "左右入れ替え"; case .mono: return "モノラル（混ぜる）"
+        case .left: return "モノラル（左）"; case .right: return "モノラル（右）"
+        }
+    }
+}
+enum PitchMethod: String, Codable, CaseIterable, Identifiable {
+    case voice, music, tape
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .voice: return "声・単音向き（声質を保つ）"
+        case .music: return "曲・和音向き"
+        case .tape: return "速さで変える（テープ式）"
+        }
+    }
+}
+enum Timebase: String, Codable, CaseIterable, Identifiable {
+    case time, position, beats
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .time: return "時間"; case .position: return "拍（位置のみ）"; case .beats: return "拍（位置・長さ・速度）"
+        }
+    }
+}
+enum Overlap: String, Codable, CaseIterable, Identifiable {
+    case crossfade, mix, cut
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .crossfade: return "自動クロスフェード"; case .mix: return "そのまま混ぜる"; case .cut: return "後の音で前を切る"
+        }
+    }
+}
+
+struct Take: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var name = ""
+    var clip: UUID?             // 切り出した素材、またはmediaのどちらか
+    var media: UUID?
+    var offset = 0.0            // ソース内の開始位置（秒）
+    var rate = 1.0
+    var keepPitch = true
+    var pitch = 0.0             // 半音
+    var method = PitchMethod.voice
+    var flatten = false
+    var formant = 0.0
+    var volume = 0.0, pan = 0.0
+    var channels = ChannelMode.normal
+    var invert = false, reverse = false
+    var section = false
+    var sectionStart = 0.0, sectionLength = 1.0, sectionFade = 0.01
+
+    /// 再生1秒あたりに使うソースの秒数
+    var speed: Double { rate * (method == .tape ? pow(2, pitch / 12) : 1) }
+    /// 音量・名前など、波形の計算に関係しないものを除いた形
+    var soundOnly: Take {
+        var t = self
+        t.id = UUID(uuid: (0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0))
+        t.name = ""; t.volume = 0; t.pan = 0; t.invert = false
+        return t
+    }
+}
+
+struct Item: Codable, Hashable, Identifiable {
+    var id = UUID()
+    var beat: Double
+    var length: Double          // 拍
+    var takes = [Take()]
+    var active = 0
+    var fadeIn = Fade(), fadeOut = Fade()
+    var snapOffset = 0.0        // 秒
+    var loop = false, mute = false, lock = false, noAutoFade = false, playAll = false
+    var timebase: Timebase?     // nilはプロジェクトの設定
+    var overlap: Overlap?
+    var volume = 0.0
+
+    var take: Take {
+        get { takes[min(max(0, active), takes.count - 1)] }
+        set { takes[min(max(0, active), takes.count - 1)] = newValue }
+    }
+    var isEmpty: Bool { take.clip == nil && take.media == nil }
+}
+
+/// 重なりとトラック共通フェードを反映した、実際に鳴る形
+struct Placed { var item: Item; var start: Double; var length: Double; var fadeIn: Fade; var fadeOut: Fade }
+
+struct Region { var media: UUID; var start: Double; var length: Double }
+
+extension Project {
+    func placed(_ t: Track) -> [Placed] {
+        var out = t.items.sorted { $0.beat < $1.beat }.map { i -> Placed in
+            let s = seconds(i.beat)
+            return Placed(item: i, start: s, length: max(0, seconds(i.beat + i.length) - s),
+                          fadeIn: t.fadeOn ? t.fadeIn : i.fadeIn, fadeOut: t.fadeOn ? t.fadeOut : i.fadeOut)
+        }
+        for k in out.indices.dropFirst() {
+            let mode = out[k].item.overlap ?? overlap
+            let gap = out[k - 1].start + out[k - 1].length - out[k].start
+            guard mode != .mix, gap > 1e-6, !out[k].item.mute, !out[k - 1].item.mute else { continue }
+            if mode == .cut { out[k - 1].length -= gap; continue }
+            // 完全に内側へ入ったものはクロスフェードにならない
+            guard gap < out[k].length, gap < out[k - 1].length else { continue }
+            if !out[k - 1].item.noAutoFade { out[k - 1].fadeOut.length = gap }
+            if !out[k].item.noAutoFade { out[k].fadeIn.length = gap }
+        }
+        for k in out.indices { (out[k].fadeIn, out[k].fadeOut) = fitted(out[k].fadeIn, out[k].fadeOut, out[k].length) }
+        return out
+    }
+
+    /// テイクが使うソースの範囲
+    func region(_ t: Take) -> Region? {
+        var r: Region
+        if let c = clips.first(where: { $0.id == t.clip }) { r = Region(media: c.media, start: c.start, length: c.end - c.start) }
+        else if let m = media.first(where: { $0.id == t.media }) { r = Region(media: m.id, start: 0, length: m.duration) }
+        else { return nil }
+        if t.section {
+            let s = max(0, min(t.sectionStart, r.length))
+            r.start += s; r.length = max(0, min(t.sectionLength, r.length - s))
+        }
+        return r.length > 0.001 ? r : nil
+    }
+
+    /// テンポを変え、アイテムを時間基準の設定どおりに置き直す
+    mutating func setTempo(_ new: [TempoEvent]) {
+        let old = self
+        tempo = new
+        for t in tracks.indices { for i in tracks[t].items.indices {
+            let was = tracks[t].items[i], base = was.timebase ?? timebase
+            let s = old.seconds(was.beat), len = old.seconds(was.beat + was.length) - s
+            if base == .time { tracks[t].items[i].beat = beat(s) }
+            if base != .beats {
+                let b = tracks[t].items[i].beat
+                tracks[t].items[i].length = beat(seconds(b) + len) - b
+            } else {
+                let now = seconds(was.beat + was.length) - seconds(was.beat)
+                if now > 0 { for k in was.takes.indices { tracks[t].items[i].takes[k].rate *= len / now } }
+            }
+        } }
+    }
+
+    /// アイテムを2つに分ける。音はつながったままになる
+    func split(_ i: Item, at b: Double) -> (Item, Item)? {
+        guard b > i.beat + 1e-6, b < i.beat + i.length - 1e-6 else { return nil }
+        var l = i, r = i
+        l.length = b - i.beat; r.id = UUID(); r.beat = b; r.length = i.beat + i.length - b
+        let sec = seconds(b) - seconds(i.beat)
+        for k in r.takes.indices { r.takes[k].id = UUID(); r.takes[k].offset += sec * r.takes[k].speed }
+        l.fadeOut = Fade(length: 0); r.fadeIn = Fade(length: 0); r.snapOffset = 0
+        return (l, r)
+    }
+
+    /// 左端を動かす（中身の位置は変えない）
+    func trimmedStart(_ i: Item, to b: Double) -> Item {
+        var n = i
+        n.beat = max(0, min(b, i.beat + i.length - 0.01)); n.length = i.beat + i.length - n.beat
+        let sec = seconds(n.beat) - seconds(i.beat)
+        for k in n.takes.indices { n.takes[k].offset += sec * n.takes[k].speed }
+        return n
+    }
+}
+
+// MARK: MIDIからアイテムへ
+
+struct NoteSplit {
+    var drum = false            // 音程ごとに1トラック
+    var clip: UUID?
+    var base = 60.0             // この音のときピッチ0
+    var velocity = true
+    var fadeIn = Fade(), fadeOut = Fade()
+    var method = PitchMethod.voice
+    var flatten = true
+    var loop = false
+}
+
+/// 音符と同じ位置・長さのアイテムを作る。和音は重ならないように別トラックへ分ける
+func itemTracks(from t: Track, _ o: NoteSplit) -> [Track] {
+    let notes = t.notes.sorted { ($0.beat, -$0.pitch) < ($1.beat, -$1.pitch) }
+    var rows: [(key: Int, end: Double, items: [Item])] = []
+    for n in notes {
+        var take = Take(clip: o.clip, method: o.method, flatten: o.flatten && !o.drum)
+        take.pitch = o.drum ? 0 : Double(n.pitch + t.transpose) - o.base
+        var item = Item(beat: n.beat, length: n.length, takes: [take], fadeIn: o.fadeIn, fadeOut: o.fadeOut)
+        item.loop = o.loop
+        if o.velocity { item.volume = 20 * log10(max(0.01, n.velocity)) }
+        let k = o.drum ? rows.firstIndex { $0.key == n.pitch } : rows.firstIndex { $0.end <= n.beat + 1e-6 }
+        if let k { rows[k].items.append(item); rows[k].end = n.beat + n.length }
+        else { rows.append((n.pitch, n.beat + n.length, [item])) }
+    }
+    if o.drum { rows.sort { $0.key < $1.key } }
+    return rows.enumerated().map { i, r in
+        var n = Track(name: o.drum ? "\(t.name) \(noteName(r.key))" : rows.count > 1 ? "\(t.name) \(i + 1)" : t.name, mode: .items)
+        n.items = r.items; n.volume = t.volume; n.pan = t.pan; n.fx = t.fx
+        return n
+    }
+}
+
+// MARK: 音作り
+
+/// 4点補間で読み直す。speed倍の速さになる
+func resample(_ x: [Float], _ speed: Double, _ n: Int) -> [Float] {
+    var out = [Float](repeating: 0, count: n)
+    x.withUnsafeBufferPointer { p in
+        func at(_ i: Int) -> Float { i >= 0 && i < p.count ? p[i] : 0 }
+        for i in 0..<n {
+            let s = Double(i) * speed, k = Int(s)
+            if k > p.count { break }
+            let f = Float(s - Double(k)), a = at(k - 1), b = at(k), c = at(k + 1), d = at(k + 2)
+            out[i] = b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
+        }
+    }
+    return out
+}
+
+/// 音程を保って長さを変える（WSOLA）。左右で同じ切れ目を使う
+func stretch(_ l: [Float], _ r: [Float], speed: Double, _ n: Int) -> ([Float], [Float]) {
+    let N = 2048, hop = 1024, seek = 512
+    var ol = [Float](repeating: 0, count: n + N), or = ol
+    let mono = zip(l, r).map { $0 + $1 } + [Float](repeating: 0, count: N * 2)
+    let win = (0..<N).map { Float(0.5 - 0.5 * cos(2 * .pi * Double($0) / Double(N))) }
+    var prev = 0, out = 0, first = true
+    while out < n {
+        let want = Int(Double(out) * speed)
+        if want >= l.count { break }
+        var at = want
+        if !first {
+            let ref = prev + hop
+            var best = -Float.infinity
+            if ref + hop < mono.count {
+                mono.withUnsafeBufferPointer { m in
+                    var c = max(0, want - seek)
+                    while c <= want + seek, c + hop < m.count {
+                        var dot: Float = 0, e: Float = 1e-9, j = 0
+                        while j < hop { dot += m[ref + j] * m[c + j]; e += m[c + j] * m[c + j]; j += 4 }
+                        let v = dot / e.squareRoot()
+                        if v > best { best = v; at = c }
+                        c += 2
+                    }
+                }
+            }
+        }
+        for j in 0..<N where at + j < l.count {
+            let w = first && j < hop ? 1 : win[j]
+            ol[out + j] += l[at + j] * w; or[out + j] += r[at + j] * w
+        }
+        prev = at; out += hop; first = false
+    }
+    return (Array(ol[0..<n]), Array(or[0..<n]))
+}
+
+typealias SourceLoader = (_ media: UUID, _ from: Double, _ to: Double) async throws -> Stereo
+
+struct ItemCache {
+    struct WaveKey: Hashable { var take: Take; var clip: Clip?; var n: Int; var loop: Bool }
+    struct SourceKey: Hashable { var media: UUID; var start: Double; var length: Double }
+    var waves: [WaveKey: Stem] = [:]
+    var sources: [SourceKey: Stereo] = [:]
+    private(set) var samples = 0
+    mutating func keep(_ k: WaveKey, _ s: Stem) { waves[k] = s; samples += s.l.count * 2 }
+    mutating func keep(_ k: SourceKey, _ s: Stereo) { sources[k] = s; samples += s.l.count * 2 }
+    /// 約150MBを超えたら作り直す
+    mutating func trim() { if samples > 40_000_000 { self = ItemCache() } }
+}
+
+private let shortSource = 30.0      // 秒。これより長いソースは必要な所だけ読む
+
+func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout ItemCache, _ load: SourceLoader) async throws -> Stem? {
+    guard n > 0, t.rate > 0, let reg = p.region(t) else { return nil }
+    let clip = p.clips.first { $0.id == t.clip }
+    let key = ItemCache.WaveKey(take: t.soundOnly, clip: clip, n: n, loop: loop)
+    if let w = cache.waves[key] { return w }
+    let R = Int(reg.length * sampleRate), m = Int(Double(n) * t.speed) + 4, o = Int((t.offset * sampleRate).rounded())
+    guard R > 0 else { return nil }
+    if !loop, o >= R || o + m <= 0 { return nil }
+    let whole = reg.length <= shortSource || (loop && (o < 0 || o + m > R))
+    // 逆再生は「再生する向き」で数えた位置を裏返して読む
+    let a = whole ? 0 : max(0, o), b = whole ? R : min(R, o + m)
+    let lo = t.reverse ? R - b : a, hi = t.reverse ? R - a : b
+    let sk = ItemCache.SourceKey(media: reg.media, start: reg.start + Double(lo) / sampleRate, length: Double(hi - lo) / sampleRate)
+    let src: Stereo
+    if let c = cache.sources[sk] { src = c } else {
+        src = try await load(reg.media, sk.start, sk.start + sk.length)
+        if reg.length <= shortSource { cache.keep(sk, src) }
+    }
+    let sr = src.r ?? src.l, edge = t.section ? Int(t.sectionFade * sampleRate) : 0
+    var l = [Float](repeating: 0, count: m), r = l
+    for i in 0..<m {
+        var q = o + i
+        if loop { q %= R; if q < 0 { q += R } } else if q < 0 || q >= R { continue }
+        var g: Float = 1
+        if edge > 0 { g = min(1, Float(q + 1) / Float(edge), Float(R - q) / Float(edge)) }
+        let k = (t.reverse ? R - 1 - q : q) - lo
+        if k >= 0, k < src.l.count { l[i] = src.l[k] * g; r[i] = sr[k] * g }
+    }
+    switch t.channels {
+    case .normal: break
+    case .swap: swap(&l, &r)
+    case .mono: for i in 0..<m { l[i] = (l[i] + r[i]) / 2 }; r = l
+    case .left: r = l
+    case .right: l = r
+    }
+    let ratio = pow(2, t.pitch / 12)
+    if t.method == .tape { l = resample(l, t.speed, n); r = resample(r, t.speed, n) }
+    else {
+        var rate = t.rate
+        if !t.keepPitch, rate != 1 { l = resample(l, rate, n + 4); r = resample(r, rate, n + 4); rate = 1 }
+        let voice = t.method == .voice && Double(l.count) / sampleRate <= shortSource
+        if voice, t.flatten || t.formant != 0 || ratio != 1 || rate != 1 {
+            // 無音まで解析しないよう、音のある所までにする
+            let used = min(l.count, max(1, loop ? l.count : R - o))
+            let cl = Array(l[0..<used]), cr = Array(r[0..<used])
+            let mono = zip(cl, cr).map { ($0 + $1) / 2 }
+            let root = clip?.root ?? analyze(mono).root
+            let v = Voice(mono, vowelSeconds: 0, root: root ?? 60)
+            let flat = t.flatten ? root.map { hz($0 + t.pitch + (t.keepPitch ? 0 : 12 * log2(t.rate))) } : nil
+            let same = cl == cr
+            l = v.shifted(cl, n, ratio: ratio, rate: rate, flat: flat, formant: t.formant)
+            r = same ? l : v.shifted(cr, n, ratio: ratio, rate: rate, flat: flat, formant: t.formant)
+        } else if ratio != 1 || rate != 1 {
+            let len = Int(Double(n) * ratio) + 4
+            (l, r) = stretch(l, r, speed: rate / ratio, len)
+            if ratio != 1 { l = resample(l, ratio, n); r = resample(r, ratio, n) }
+        }
+        l = Array(l.prefix(n)); r = Array(r.prefix(n))
+    }
+    let s = Stem(l: l, r: r)
+    if Double(n) / sampleRate < 15 { cache.keep(key, s) }
+    return s
+}
+
+func renderItems(_ t: Track, _ p: Project, _ cache: inout ItemCache, _ load: SourceLoader) async throws -> Stem {
+    var l: [Float] = [], r: [Float] = []
+    for x in p.placed(t) where !x.item.mute {
+        try Task.checkCancellation()
+        let n = Int(x.length * sampleRate), at = Int(x.start * sampleRate)
+        guard n > 0, at >= 0 else { continue }
+        for take in x.item.playAll ? x.item.takes : [x.item.take] {
+            guard let s = try await renderTake(take, loop: x.item.loop, n, p, &cache, load), let sr = s.r else { continue }
+            let c = min(n, s.l.count, sr.count)
+            if l.count < at + c {
+                let more = [Float](repeating: 0, count: at + c - l.count)
+                l += more; r += more
+            }
+            let g = Float(pow(10, (take.volume + x.item.volume) / 20)) * (take.invert ? -1 : 1)
+            let gl = g * Float(min(1, 1 - take.pan)), gr = g * Float(min(1, 1 + take.pan))
+            let i0 = min(c, Int(x.fadeIn.length * sampleRate) + 1), o0 = max(0, c - Int(x.fadeOut.length * sampleRate) - 1)
+            for i in 0..<c {
+                let f: Float = i < i0 || i >= o0 ? Float(fadeGain(Double(i) / sampleRate, x.length, x.fadeIn, x.fadeOut)) : 1
+                l[at + i] += s.l[i] * gl * f; r[at + i] += sr[i] * gr * f
+            }
+        }
+    }
+    var right: [Float]? = r
+    t.fx.apply(&l, &right)
+    return Stem(l: l, r: right)
+}
+
+// MARK: 保存形式
+
+/// 古い版で保存したファイルに足りない項目を、今の初期値で補って読む
+func decodeProject(_ data: Data) throws -> Project {
+    func object<T: Encodable>(_ v: T) throws -> [String: Any] {
+        try JSONSerialization.jsonObject(with: JSONEncoder().encode(v)) as? [String: Any] ?? [:]
+    }
+    func fill(_ list: Any?, _ base: [String: Any]) -> [[String: Any]] {
+        (list as? [[String: Any]] ?? []).map { $0.merging(base) { a, _ in a } }
+    }
+    guard var p = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
+    p.merge(try object(Project(name: ""))) { a, _ in a }
+    let takeBase = try object(Take()), itemBase = try object(Item(beat: 0, length: 1))
+    p["tracks"] = fill(p["tracks"], try object(Track(name: ""))).map { t -> [String: Any] in
+        var t = t
+        t["items"] = fill(t["items"], itemBase).map { i -> [String: Any] in
+            var i = i; i["takes"] = fill(i["takes"], takeBase); return i
+        }
+        return t
+    }
+    return try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: p))
+}

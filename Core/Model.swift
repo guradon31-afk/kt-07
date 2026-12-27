@@ -21,7 +21,7 @@ struct Media: Codable, Equatable, Identifiable {
     var hasVideo: Bool
 }
 
-struct Clip: Codable, Equatable, Identifiable {
+struct Clip: Codable, Hashable, Identifiable {
     var id = UUID()
     var name: String
     var media: UUID
@@ -32,7 +32,7 @@ struct Clip: Codable, Equatable, Identifiable {
 }
 
 enum PlayMode: String, Codable, CaseIterable, Identifiable {
-    case tune, speed, oneShot, song
+    case tune, speed, oneShot, song, items
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -40,6 +40,7 @@ enum PlayMode: String, Codable, CaseIterable, Identifiable {
         case .speed: return "再生速度で音程を変える"
         case .oneShot: return "そのまま鳴らす（打楽器）"
         case .song: return "曲をそのまま流す"
+        case .items: return "音声トラック（アイテムを並べる）"
         }
     }
 }
@@ -69,6 +70,9 @@ struct Track: Codable, Equatable, Identifiable {
     var pan = 0.0
     var mute = false, solo = false
     var fx = Effects()
+    var items: [Item] = []
+    var fadeOn = false          // トラック共通のフェードを全アイテム・全音符に使う
+    var fadeIn = Fade(), fadeOut = Fade()
 
     /// 音量・パン以外（＝鳴らし直しが必要な設定）が同じか
     func sameSound(_ o: Track) -> Bool {
@@ -89,6 +93,8 @@ struct Project: Codable, Equatable, Identifiable {
     var clips: [Clip] = []
     var tracks: [Track] = []
     var master = 0.0
+    var overlap = Overlap.crossfade
+    var timebase = Timebase.position
 
     func seconds(_ beat: Double) -> Double {
         var t = 0.0
@@ -123,8 +129,6 @@ struct Project: Codable, Equatable, Identifiable {
         }
         return out
     }
-
-    var lastBeat: Double { tracks.flatMap(\.notes).map { $0.beat + $0.length }.max() ?? 0 }
 
     func gains() -> [(Float, Float)] {
         let solo = tracks.contains(where: \.solo)

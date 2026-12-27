@@ -50,12 +50,15 @@ struct ClipsView: View {
                         let ids = s.map { p.clips[$0].id }
                         p.clips.remove(atOffsets: s)
                         for i in p.tracks.indices { if let c = p.tracks[i].clip, ids.contains(c) { p.tracks[i].clip = nil } }
+                        for t in p.tracks.indices { for i in p.tracks[t].items.indices { for k in p.tracks[t].items[i].takes.indices {
+                            if let c = p.tracks[t].items[i].takes[k].clip, ids.contains(c) { p.tracks[t].items[i].takes[k].clip = nil }
+                        } } }
                     }
                 }
             }
         }
         .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .audio]) { r in
-            if case .success(let u) = r { Task { await editor.addMedia(u) } }
+            if case .success(let u) = r { Task { _ = await editor.addMedia(u) } }
         }
         .onChange(of: photo) { _, item in
             guard let item else { return }

@@ -25,7 +25,7 @@ struct RollView: View {
             HStack {
                 Picker("トラック", selection: Binding(get: { editor.selected }, set: { editor.selected = $0; picked = nil; focus() })) {
                     Text("選択").tag(UUID?.none)
-                    ForEach(editor.project.tracks.filter { $0.mode != .song }) { Text($0.name).tag(UUID?.some($0.id)) }
+                    ForEach(editor.project.tracks.filter { $0.mode != .song && $0.mode != .items }) { Text($0.name).tag(UUID?.some($0.id)) }
                 }
                 Spacer()
                 Picker("吸着", selection: $snap) {

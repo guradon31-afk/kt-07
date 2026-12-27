@@ -4,6 +4,8 @@ import UniformTypeIdentifiers
 struct TracksView: View {
     let editor: Editor
     let openRoll: () -> Void
+    let openArrange: () -> Void
+    @State private var converting: Track?
     @State private var picking = false
     @State private var song: MidiSong?
     @State private var editing: Track?
@@ -15,13 +17,23 @@ struct TracksView: View {
                     let t = Track(name: "トラック\(editor.project.tracks.count + 1)", clip: editor.project.clips.first?.id)
                     editor.edit { $0.tracks.append(t) }; editor.selected = t.id
                 }
+                Button("音声トラックを追加", systemImage: "waveform.badge.plus") {
+                    let t = Track(name: "音声\(editor.project.tracks.count + 1)", mode: .items)
+                    editor.edit { $0.tracks.append(t) }; editor.selected = t.id; openArrange()
+                }
                 LabeledContent("テンポ") {
                     if editor.project.tempo.count > 1 { Text("MIDIに従う（変化\(editor.project.tempo.count)か所）") }
                     else {
                         TextField("BPM", value: Binding(get: { editor.project.tempo[0].bpm }, set: { v in
-                            editor.edit { $0.tempo[0].bpm = max(20, min(400, v)) }
+                            editor.edit { $0.setTempo([TempoEvent(beat: 0, bpm: max(20, min(400, v)))]) }
                         }), format: .number.precision(.fractionLength(0...3))).keyboardType(.decimalPad).multilineTextAlignment(.trailing)
                     }
+                }
+                Picker("アイテムの時間基準", selection: Binding(get: { editor.project.timebase }, set: { v in editor.edit { $0.timebase = v } })) {
+                    ForEach(Timebase.allCases) { Text($0.label).tag($0) }
+                }
+                Picker("アイテムが重なったとき", selection: Binding(get: { editor.project.overlap }, set: { v in editor.edit { $0.overlap = v } })) {
+                    ForEach(Overlap.allCases) { Text($0.label).tag($0) }
                 }
             }
             Section("トラック") {
@@ -29,12 +41,16 @@ struct TracksView: View {
                     HStack {
                         VStack(alignment: .leading) {
                             Text(t.name).lineLimit(1)
-                            Text("\(clipName(t.clip))・\(t.mode == .song ? "曲" : "\(t.notes.count)音")")
-                                .font(.caption).foregroundStyle(t.clip == nil ? Color.orange : Color.secondary)
+                            Text(detail(t)).font(.caption)
+                                .foregroundStyle(t.clip == nil && t.mode != .items ? Color.orange : Color.secondary)
                         }
                         Spacer()
                         Button("設定") { editing = t }.buttonStyle(.bordered)
-                        if t.mode != .song { Button("編集") { editor.selected = t.id; openRoll() }.buttonStyle(.bordered) }
+                        if t.mode == .items { Button("配置") { editor.selected = t.id; openArrange() }.buttonStyle(.bordered) }
+                        else if t.mode != .song {
+                            Button("アイテム化") { converting = t }.buttonStyle(.bordered).disabled(t.notes.isEmpty)
+                            Button("編集") { editor.selected = t.id; openRoll() }.buttonStyle(.bordered)
+                        }
                     }
                 }
                 .onDelete { s in editor.edit { $0.tracks.remove(atOffsets: s) } }
@@ -53,7 +69,12 @@ struct TracksView: View {
         .sheet(isPresented: Binding(get: { song != nil }, set: { if !$0 { song = nil } })) {
             if let song { MidiSheet(editor: editor, song: song) }
         }
+        .sheet(item: $converting) { t in ConvertSheet(editor: editor, track: t, done: openArrange) }
         .sheet(item: $editing) { t in TrackSettings(editor: editor, id: t.id) }
+    }
+    private func detail(_ t: Track) -> String {
+        if t.mode == .items { return "アイテム\(t.items.count)個" }
+        return clipName(t.clip) + "・" + (t.mode == .song ? "曲" : "\(t.notes.count)音")
     }
     private func clipName(_ id: UUID?) -> String { editor.project.clips.first { $0.id == id }?.name ?? "素材なし" }
 }
@@ -93,7 +114,7 @@ struct MidiSheet: View {
             Track(name: part.name, clip: clips[part.id], mode: part.isDrum ? .oneShot : .tune, notes: part.notes)
         }
         editor.edit { p in
-            if useTempo { p.tempo = song.tempo; p.meter = song.meter }
+            if useTempo { p.setTempo(song.tempo); p.meter = song.meter }
             p.tracks += new
         }
         if let f = new.first { editor.selected = f.id }
@@ -109,14 +130,16 @@ struct TrackSettings: View {
             Form {
                 if let t = editor.track(id) {
                     TextField("名前", text: editor.bind(id, \.name, ""))
-                    Picker("素材", selection: editor.bind(id, \.clip, nil)) {
-                        Text("なし").tag(UUID?.none)
-                        ForEach(editor.project.clips) { Text($0.name).tag(UUID?.some($0.id)) }
+                    if t.mode != .items {
+                        Picker("素材", selection: editor.bind(id, \.clip, nil)) {
+                            Text("なし").tag(UUID?.none)
+                            ForEach(editor.project.clips) { Text($0.name).tag(UUID?.some($0.id)) }
+                        }
                     }
                     Picker("鳴らし方", selection: editor.bind(id, \.mode, .tune)) { ForEach(PlayMode.allCases) { Text($0.label).tag($0) } }
                     if t.mode == .song {
                         Knob(title: "開始位置のずれ（秒）", value: editor.bind(id, \.offset, 0), range: -5...5, format: "%.3f")
-                    } else {
+                    } else if t.mode != .items {
                         if t.mode != .oneShot {
                             Stepper("移調: \(t.transpose)半音", value: editor.bind(id, \.transpose, 0), in: -36...36)
                         }
@@ -126,8 +149,20 @@ struct TrackSettings: View {
                             Knob(title: "声質（フォルマント）", value: editor.bind(id, \.formant, 0), range: -12...12)
                         }
                         Toggle("次の音で前の音を切る", isOn: editor.bind(id, \.choke, false))
-                        Knob(title: "立ち上がり（秒）", value: editor.bind(id, \.attack, 0.003), range: 0.001...0.2, format: "%.3f")
-                        Knob(title: "余韻（秒）", value: editor.bind(id, \.release, 0.02), range: 0.002...0.5, format: "%.3f")
+                        if !t.fadeOn { Knob(title: "立ち上がり（秒）", value: editor.bind(id, \.attack, 0.003), range: 0.001...0.2, format: "%.3f")
+                        Knob(title: "余韻（秒）", value: editor.bind(id, \.release, 0.02), range: 0.002...0.5, format: "%.3f") }
+                    }
+                    if t.mode != .song {
+                        Section {
+                            Toggle(t.mode == .items ? "全アイテムに同じフェードを使う" : "全音符に同じフェードを使う", isOn: editor.bind(id, \.fadeOn, false))
+                            if t.fadeOn {
+                                FadeEditor(title: "フェードイン", rising: true, fade: editor.bind(id, \.fadeIn, Fade()))
+                                FadeEditor(title: "フェードアウト", rising: false, fade: editor.bind(id, \.fadeOut, Fade()))
+                                if t.mode == .items { Button("各アイテムに書き込む") { editor.bakeFades(id) } }
+                            }
+                        } header: { Text("トラックのフェード") } footer: {
+                            if t.fadeOn, t.mode == .items { Text("オンの間は各アイテムの設定より優先します。書き込むと、あとで1つずつ直せます") }
+                        }
                     }
                 }
             }

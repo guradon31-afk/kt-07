@@ -3,9 +3,10 @@ import Observation
 
 /// 鳴らし直しを減らすための記憶
 struct RenderCache {
-    struct Entry { var track: Track; var clip: Clip?; var tempo: [TempoEvent]; var stem: Stem }
+    struct Entry { var track: Track; var clips: [Clip]; var tempo: [TempoEvent]; var overlap: Overlap; var stem: Stem }
     var stems: [UUID: Entry] = [:]
     var voices: [UUID: (clip: Clip, voice: Voice)] = [:]
+    var items = ItemCache()
     var changed = false          // 作り直したトラックがあるか
 }
 
@@ -22,7 +23,7 @@ enum Files {
         let dirs = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
         return dirs.compactMap { d in
             guard let data = try? Data(contentsOf: d.appendingPathComponent("project.json")) else { return nil }
-            return try? JSONDecoder().decode(Project.self, from: data)
+            return try? decodeProject(data)
         }.sorted { $0.name < $1.name }
     }
 }
@@ -35,21 +36,31 @@ func loadVoice(_ c: Clip, _ p: Project) async throws -> Voice? {
 
 func renderAll(_ p: Project, _ old: RenderCache) async throws -> RenderCache {
     var next = RenderCache()
+    next.items = old.items
+    next.items.trim()
     for t in p.tracks {
         try Task.checkCancellation()
         let clip = p.clips.first { $0.id == t.clip }
-        if let clip, t.mode != .song, next.voices[clip.id] == nil {
+        let used = t.mode == .items ? p.clips.filter { c in t.items.contains { $0.takes.contains { $0.clip == c.id } } } : clip.map { [$0] } ?? []
+        if let clip, t.mode != .song, t.mode != .items, next.voices[clip.id] == nil {
             if let v = old.voices[clip.id], v.clip == clip { next.voices[clip.id] = v }
             else if let v = try await loadVoice(clip, p) { next.voices[clip.id] = (clip, v) }
         }
-        if let e = old.stems[t.id], e.track.sameSound(t), e.clip == clip, e.tempo == p.tempo { next.stems[t.id] = e; continue }
+        if let e = old.stems[t.id], e.track.sameSound(t), e.clips == used, e.tempo == p.tempo, t.mode != .items || e.overlap == p.overlap { next.stems[t.id] = e; continue }
         var song: Stereo?
         if t.mode == .song, let clip, let m = p.media.first(where: { $0.id == clip.media }) {
             song = try await MediaIO.decode(Files.dir(p.id).appendingPathComponent(m.file), from: clip.start, to: clip.end)
         }
         let voice = clip.flatMap { next.voices[$0.id]?.voice }
         next.changed = true
-        next.stems[t.id] = .init(track: t, clip: clip, tempo: p.tempo, stem: renderTrack(t, p, voice: voice, song: song))
+        let stem: Stem
+        if t.mode == .items {
+            stem = try await renderItems(t, p, &next.items) { id, a, b in
+                guard let m = p.media.first(where: { $0.id == id }) else { throw AppError("元のファイルがありません") }
+                return try await MediaIO.decode(Files.dir(p.id).appendingPathComponent(m.file), from: a, to: b)
+            }
+        } else { stem = renderTrack(t, p, voice: voice, song: song) }
+        next.stems[t.id] = .init(track: t, clips: used, tempo: p.tempo, overlap: p.overlap, stem: stem)
     }
     return next
 }
@@ -60,6 +71,9 @@ final class Editor {
     private(set) var busy = false
     private(set) var playing = false
     var selected: UUID?
+    var picked: Set<UUID> = []              // 選択中のアイテム
+    private(set) var peaks: [UUID: [Float]] = [:]
+    @ObservationIgnored private var scanning: Set<UUID> = []
     var message: String?
     @ObservationIgnored let player = Player()
     @ObservationIgnored private var cache = RenderCache()
@@ -94,7 +108,111 @@ final class Editor {
         edit { p in if let i = p.tracks.firstIndex(where: { $0.id == id }) { change(&p.tracks[i]) } }
     }
 
+    // MARK: アイテム
+
+    var pickedItems: [Item] { project.tracks.flatMap(\.items).filter { picked.contains($0.id) } }
+
+    func editItems(_ ids: Set<UUID>, _ change: (inout Item) -> Void) {
+        edit { p in
+            for t in p.tracks.indices { for i in p.tracks[t].items.indices where ids.contains(p.tracks[t].items[i].id) { change(&p.tracks[t].items[i]) } }
+        }
+    }
+    func deletePicked() {
+        edit { p in for t in p.tracks.indices { p.tracks[t].items.removeAll { picked.contains($0.id) && !$0.lock } } }
+        picked = []
+    }
+    /// 選択範囲の長さだけ後ろにずらして複製する
+    func duplicatePicked() {
+        let src = pickedItems
+        guard let a = src.map(\.beat).min(), let b = src.map({ $0.beat + $0.length }).max() else { return }
+        var ids: Set<UUID> = []
+        edit { p in
+            for t in p.tracks.indices {
+                let new = p.tracks[t].items.filter { picked.contains($0.id) }.map { i -> Item in
+                    var n = i; n.id = UUID(); n.beat += b - a; ids.insert(n.id); return n
+                }
+                p.tracks[t].items += new
+            }
+        }
+        picked = ids
+    }
+    func splitPicked() {
+        let at = project.beat(player.seconds); var hit = false
+        edit { p in
+            for t in p.tracks.indices {
+                p.tracks[t].items = p.tracks[t].items.flatMap { i -> [Item] in
+                    guard picked.isEmpty ? p.tracks[t].id == selected : picked.contains(i.id), !i.lock, let (a, b) = p.split(i, at: at) else { return [i] }
+                    hit = true; return [a, b]
+                }
+            }
+        }
+        if !hit { message = "赤い再生位置をアイテムの上に置いてから分割してください" }
+    }
+    /// 選択中の音声トラック（なければ新しく作る）の再生位置に置く
+    func place(clip: Clip? = nil, media: Media? = nil) {
+        guard let sec = clip.map({ $0.end - $0.start }) ?? media?.duration, sec > 0 else { return }
+        var take = Take(name: clip?.name ?? media?.name ?? "", clip: clip?.id, media: media?.id)
+        if clip == nil { take.method = .music }
+        let at = project.beat(player.seconds)
+        let item = Item(beat: at, length: project.beat(project.seconds(at) + sec) - at, takes: [take])
+        edit { p in
+            if let i = p.tracks.firstIndex(where: { $0.id == selected && $0.mode == .items }) { p.tracks[i].items.append(item) }
+            else {
+                var t = Track(name: "音声\(p.tracks.count + 1)", mode: .items)
+                t.items = [item]; p.tracks.append(t); selected = t.id
+            }
+        }
+        picked = [item.id]
+    }
+    /// 全アイテムにフェードを書き込む
+    func bakeFades(_ id: UUID) {
+        editTrack(id) { t in
+            for i in t.items.indices { t.items[i].fadeIn = t.fadeIn; t.items[i].fadeOut = t.fadeOut }
+            t.fadeOn = false
+        }
+    }
+    func toItems(_ t: Track, _ o: NoteSplit) {
+        let new = itemTracks(from: t, o)
+        edit { p in
+            guard let i = p.tracks.firstIndex(where: { $0.id == t.id }) else { return }
+            p.tracks[i].mute = true                 // 元のMIDIは残して消音する
+            p.tracks.insert(contentsOf: new, at: i + 1)
+        }
+        selected = new.first?.id
+        picked = o.clip == nil ? Set(new.flatMap(\.items).map(\.id)) : []
+    }
+    /// 最大音量が0dBになるようにそろえる
+    func normalize(_ ids: Set<UUID>) async {
+        busy = true; defer { busy = false }
+        let p = project, d = dir
+        var gain: [UUID: Double] = [:]
+        do {
+            for i in p.tracks.flatMap(\.items) where ids.contains(i.id) {
+                guard let r = p.region(i.take), let m = p.media.first(where: { $0.id == r.media }) else { continue }
+                let from = max(0, min(r.length, i.take.offset))
+                let sec = (p.seconds(i.beat + i.length) - p.seconds(i.beat)) * i.take.speed
+                let to = i.loop ? r.length : min(r.length, from + sec)
+                let a = i.loop ? 0 : from
+                let lo = i.take.reverse ? r.length - to : a, hi = i.take.reverse ? r.length - a : to
+                let s = try await MediaIO.decode(d.appendingPathComponent(m.file), from: r.start + lo, to: r.start + hi)
+                let peak = max(s.l.reduce(0) { max($0, abs($1)) }, (s.r ?? []).reduce(0) { max($0, abs($1)) })
+                if peak > 1e-4 { gain[i.id] = -20 * log10(Double(peak)) }
+            }
+        } catch { message = error.localizedDescription; return }
+        editItems(ids) { i in if let g = gain[i.id] { i.take.volume = g } }
+    }
+    private func scanPeaks() {
+        for m in project.media where peaks[m.id] == nil && !scanning.contains(m.id) {
+            scanning.insert(m.id)
+            let url = dir.appendingPathComponent(m.file)
+            Task {
+                if let v = try? await Task.detachedValue({ try await MediaIO.peaks(url, duration: m.duration) }) { peaks[m.id] = v }
+            }
+        }
+    }
+
     private func refresh() {
+        scanPeaks()
         player.setGains(project.gains())
         job?.cancel()
         let p = project, old = cache
@@ -129,10 +247,11 @@ final class Editor {
     }
     func close() { player.stop(); playing = false; try? Files.save(project) }
 
-    func addMedia(_ url: URL) async {
+    @discardableResult
+    func addMedia(_ url: URL) async -> Media? {
         busy = true; defer { busy = false }
-        do { let m = try await MediaIO.add(url, to: dir); edit { $0.media.append(m) } }
-        catch { message = "読み込めませんでした: \(error.localizedDescription)" }
+        do { let m = try await MediaIO.add(url, to: dir); edit { $0.media.append(m) }; return m }
+        catch { message = "読み込めませんでした: \(error.localizedDescription)"; return nil }
     }
 
     func export() async -> URL? {

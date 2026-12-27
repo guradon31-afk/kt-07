@@ -71,14 +71,15 @@ struct EditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("画面", selection: $tab) {
-                Text("素材").tag(0); Text("トラック").tag(1); Text("ロール").tag(2); Text("ミキサー").tag(3)
+                Text("素材").tag(0); Text("トラック").tag(1); Text("配置").tag(4); Text("ロール").tag(2); Text("ミキサー").tag(3)
             }
             .pickerStyle(.segmented).padding(8)
             Group {
                 switch tab {
                 case 0: ClipsView(editor: editor)
-                case 1: TracksView(editor: editor, openRoll: { tab = 2 })
+                case 1: TracksView(editor: editor, openRoll: { tab = 2 }, openArrange: { tab = 4 })
                 case 2: RollView(editor: editor)
+                case 4: ArrangeView(editor: editor)
                 default: MixerView(editor: editor)
                 }
             }

@@ -37,7 +37,7 @@ final class Voice {
         }
     }
 
-    @inline(__always) private func read(_ p: Double) -> Float {
+    @inline(__always) private static func read(_ x: [Float], _ p: Double) -> Float {
         let i = Int(p.rounded(.down))
         guard i >= 0, i + 1 < x.count else { return 0 }
         let f = Float(p - Double(i))
@@ -46,19 +46,33 @@ final class Voice {
 
     /// 声質を保ったまま音程を合わせる（TD-PSOLA）
     func tuned(pitch target: Double, length: Int, flatten: Bool, stretch: Bool, formant: Double) -> [Float] {
-        guard !marks.isEmpty, length > 0 else { return [] }
+        guard length > 0 else { return [] }
         let total = Double(x.count)
         let rate: Double = (stretch && Double(length) > total && total > vowel)
             ? (total - vowel) / (Double(length) - vowel) : 1
         let n = stretch ? length : min(length, x.count)
-        var out = [Float](repeating: 0, count: n), w = out
-        let targetHz = hz(target), ratio = targetHz / hz(root), warp = pow(2, formant / 12)
+        let vowel = self.vowel
+        return synth(x, n, ratio: hz(target) / hz(root), flat: flatten ? hz(target) : nil, formant: formant) {
+            $0 < vowel ? $0 : vowel + ($0 - vowel) * rate
+        }
+    }
+
+    /// 音程と速さを別々に変える。ステレオは左右それぞれのchannelを渡せば位相がそろう
+    func shifted(_ channel: [Float], _ n: Int, ratio: Double, rate: Double, flat: Double?, formant: Double) -> [Float] {
+        synth(channel, n, ratio: ratio, flat: flat, formant: formant) { $0 * rate }
+    }
+
+    private func synth(_ x: [Float], _ n: Int, ratio: Double, flat: Double?, formant: Double, _ source: (Double) -> Double) -> [Float] {
+        var out = [Float](repeating: 0, count: max(0, n)), w = out
+        guard !marks.isEmpty else { return out }
+        let warp = pow(2, formant / 12), end = Double(x.count)
         var t = 0.0, m = 0
         while t < Double(n) {
-            let src = t < vowel ? t : vowel + (t - vowel) * rate
+            let src = source(t)
+            if src > end { break }
             while m + 1 < marks.count, abs(marks[m + 1].pos - src) <= abs(marks[m].pos - src) { m += 1 }
             let g = marks[m]
-            let step = !g.voiced ? g.period : flatten ? sampleRate / targetHz : g.period / ratio
+            let step = !g.voiced ? g.period : flat.map { sampleRate / $0 } ?? (g.period / ratio)
             let warpNow = g.voiced ? warp : 1
             // 低くするときは窓を広げて隙間をなくす
             let half = max(g.period, min(step, g.period * 1.5)) / warpNow
@@ -67,7 +81,7 @@ final class Voice {
                 for i in a...b {
                     let d = Double(i) - t
                     let win = Float(0.5 + 0.5 * cos(.pi * d / half))
-                    out[i] += read(g.pos + d * warpNow) * win
+                    out[i] += Self.read(x, g.pos + d * warpNow) * win
                     w[i] += win
                 }
             }
@@ -81,6 +95,6 @@ final class Voice {
     func sped(pitch target: Double, length: Int) -> [Float] {
         let r = pow(2, (target - root) / 12)
         let n = min(length, Int(Double(x.count) / r))
-        return (0..<max(0, n)).map { read(Double($0) * r) }
+        return (0..<max(0, n)).map { Self.read(x, Double($0) * r) }
     }
 }
