@@ -1,0 +1,17 @@
+.build/
+build/
+*.xcodeproj/
+.DS_Store
+*.ipa
+*.zip
+# 素材と署名関係は絶対に入れない
+*.mp4
+*.mov
+*.m4a
+*.mp3
+*.wav
+*.mid
+*.midi
+*.p12
+*.mobileprovision
+*.cer

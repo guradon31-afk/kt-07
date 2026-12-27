@@ -1,0 +1,107 @@
+import AVFoundation
+
+/// 音声スレッドと画面側で共有する値。確保は最初の1回だけ
+private final class Shared {
+    static let maxTracks = 64
+    let gains = UnsafeMutablePointer<Float>.allocate(capacity: maxTracks * 2)
+    let meters = UnsafeMutablePointer<Float>.allocate(capacity: maxTracks + 1)
+    let position = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+    let limiter = Limiter()
+    var stems: [Stem] = []                 // エンジン停止中だけ差し替える
+    init() {
+        gains.initialize(repeating: 0, count: Self.maxTracks * 2)
+        meters.initialize(repeating: 0, count: Self.maxTracks + 1)
+        position.initialize(to: 0)
+    }
+    deinit { gains.deallocate(); meters.deallocate(); position.deallocate() }
+
+    func render(_ frames: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>) {
+        for i in 0..<frames { l[i] = 0; r[i] = 0 }
+        let at = position.pointee
+        for t in 0..<min(stems.count, Self.maxTracks) {
+            let gl = gains[t * 2], gr = gains[t * 2 + 1]
+            var peak: Float = 0
+            let count = min(frames, stems[t].l.count - at)
+            if count > 0, gl > 0 || gr > 0 {
+                stems[t].l.withUnsafeBufferPointer { a in
+                    for i in 0..<count { let v = a[at + i]; l[i] += v * gl; peak = max(peak, abs(v)) }
+                    if stems[t].r == nil { for i in 0..<count { r[i] += a[at + i] * gr } }
+                }
+                stems[t].r?.withUnsafeBufferPointer { b in for i in 0..<count { r[i] += b[at + i] * gr } }
+            }
+            meters[t] = max(peak * max(gl, gr), meters[t] * 0.85)
+        }
+        var top: Float = 0
+        for i in 0..<frames { limiter.process(&l[i], &r[i]); top = max(top, abs(l[i]), abs(r[i])) }
+        meters[Self.maxTracks] = max(top, meters[Self.maxTracks] * 0.85)
+        position.pointee = at + frames
+    }
+}
+
+final class Player {
+    private let engine = AVAudioEngine()
+    private let shared = Shared()
+    private let audition = AVAudioPlayerNode()
+    private let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
+    private var source: AVAudioSourceNode!
+    private let gate = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
+    private(set) var playing = false
+
+    init() {
+        gate.initialize(to: false)
+        let shared = shared, gate = gate
+        source = AVAudioSourceNode(format: format) { silence, _, frames, list in
+            let b = UnsafeMutableAudioBufferListPointer(list)
+            guard b.count >= 2, let l = b[0].mData?.assumingMemoryBound(to: Float.self),
+                  let r = b[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }
+            if gate.pointee { shared.render(Int(frames), l, r) }
+            else {
+                for i in 0..<Int(frames) { l[i] = 0; r[i] = 0 }
+                silence.pointee = true
+            }
+            return noErr
+        }
+        engine.attach(source); engine.attach(audition)
+        engine.connect(source, to: engine.mainMixerNode, format: format)
+        engine.connect(audition, to: engine.mainMixerNode, format: format)
+    }
+
+    private func start() throws {
+        let s = AVAudioSession.sharedInstance()
+        try s.setCategory(.playback)
+        try s.setActive(true)
+        if !engine.isRunning { try engine.start() }
+    }
+    var seconds: Double {
+        get { Double(shared.position.pointee) / sampleRate }
+        set { shared.position.pointee = max(0, Int(newValue * sampleRate)) }
+    }
+    var running: Bool { engine.isRunning }
+    func meter(_ i: Int) -> Float { i < Shared.maxTracks ? shared.meters[i] : 0 }
+    var masterMeter: Float { shared.meters[Shared.maxTracks] }
+
+    func play() throws { shared.limiter.reset(); gate.pointee = true; playing = true
+        do { try start() } catch { stop(); throw error } }
+    func stop() {
+        gate.pointee = false; playing = false
+        for i in 0...Shared.maxTracks { shared.meters[i] = 0 }
+    }
+    func load(_ stems: [Stem]) {
+        let resume = playing
+        engine.stop()                       // 止めてから差し替える
+        shared.stems = stems
+        if resume { try? play() }
+    }
+    func setGains(_ g: [(Float, Float)]) {
+        for (i, v) in g.prefix(Shared.maxTracks).enumerated() { shared.gains[i * 2] = v.0; shared.gains[i * 2 + 1] = v.1 }
+    }
+    func preview(_ x: [Float]) throws {
+        guard !x.isEmpty, let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(x.count)) else { return }
+        b.frameLength = b.frameCapacity
+        for c in 0..<2 { for i in x.indices { b.floatChannelData![c][i] = max(-1, min(1, x[i])) } }
+        try start()
+        audition.stop()
+        audition.scheduleBuffer(b)
+        audition.play()
+    }
+}

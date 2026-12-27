@@ -1,0 +1,117 @@
+import XCTest
+@testable import Core
+
+/// 倍音を含む声に近い音。f0は時間の関数
+func tone(_ sec: Double, _ f: (Double) -> Double) -> [Float] {
+    var ph = 0.0
+    return (0..<Int(sec * sampleRate)).map { i in
+        ph += f(Double(i) / sampleRate) / sampleRate
+        var s = 0.0
+        for h in 1...8 { s += sin(2 * .pi * ph * Double(h)) / Double(h) }
+        return Float(s * 0.3)
+    }
+}
+func cents(_ x: [Float], _ target: Double) -> [Double] {
+    let f = detectPitch(x).f0
+    return f[10..<(f.count - 10)].map { $0 > 0 ? 1200 * log2($0 / hz(target)) : 9999 }
+}
+
+final class CoreTests: XCTestCase {
+    func testDetect() {
+        for m in [40.0, 52, 57.3, 69, 81] {
+            let a = analyze(tone(0.4) { _ in hz(m) })
+            XCTAssertEqual(a.root ?? 0, m, accuracy: 0.05)
+        }
+        XCTAssertNil(analyze((0..<20000).map { _ in Float.random(in: -0.5...0.5) }).root)
+    }
+    func testVowel() {
+        let noise = (0..<4800).map { _ in Float.random(in: -0.2...0.2) }
+        XCTAssertEqual(analyze(noise + tone(0.4) { _ in 220 }).vowel, 0.1, accuracy: 0.02)
+    }
+    func testTune() {
+        // 揺れる声を平らにして、上下に動かす
+        let x = tone(0.5) { 200 + 20 * sin($0 * 20) }
+        let v = Voice(x, vowelSeconds: 0.05, root: analyze(x).root!)
+        for t in [48.0, 55, 60, 67] {
+            for len in [12000, 24000, 60000] {
+                let y = v.tuned(pitch: t, length: len, flatten: true, stretch: true, formant: 0)
+                XCTAssertEqual(y.count, len)
+                let c = cents(y, t)
+                let bad = c.filter { abs($0) > 15 }.count
+                XCTAssertLessThan(Double(bad) / Double(c.count), 0.03, "pitch \(t) len \(len) \(c.sorted()[c.count/2])")
+                XCTAssertLessThan(y.map { abs($0) }.max()!, 1.5)
+            }
+        }
+        // 平らにしないとき、揺れは残り中心だけ動く
+        let y = v.tuned(pitch: 60, length: 24000, flatten: false, stretch: false, formant: 0)
+        let c = cents(y, 60).filter { $0 < 9000 }.sorted()
+        XCTAssertEqual(c[c.count / 2], 0, accuracy: 30)
+        XCTAssertGreaterThan(c.last! - c.first!, 100)
+    }
+    func testFormantAndSpeed() {
+        let x = tone(0.5) { _ in 220 }
+        let v = Voice(x, vowelSeconds: 0, root: 57)
+        XCTAssertEqual(cents(v.tuned(pitch: 57, length: 24000, flatten: true, stretch: true, formant: 4), 57).sorted()[40], 0, accuracy: 10)
+        let s = v.sped(pitch: 69, length: 99999)
+        XCTAssertEqual(s.count, 12000); XCTAssertEqual(cents(s, 69)[10], 0, accuracy: 10)
+    }
+    func midiFile() -> Data {
+        var d = Array("MThd".utf8) + [0,0,0,6, 0,1, 0,2, 0x01,0xE0]
+        let t1: [UInt8] = [0,0xFF,0x51,3,0x07,0xA1,0x20, 0,0xFF,0x58,4,3,2,24,8, 0x87,0x40,0xFF,0x51,3,0x03,0xD0,0x90, 0,0xFF,0x2F,0]
+        // ランニングステータス、強さ0のノートオフ、日本語の名前
+        let t2: [UInt8] = [0,0xFF,3,3,0xE5,0xA3,0xB0, 0,0x90,60,100, 0x83,0x60,60,0, 0,64,127, 0x83,0x60,64,0, 0,0x99,36,90, 0x60,0x89,36,0, 0,0xFF,0x2F,0]
+        for t in [t1, t2] { d += Array("MTrk".utf8) + [0,0,0,UInt8(t.count)] + t }
+        return Data(d)
+    }
+    func testMidi() throws {
+        let s = try parseMidi(midiFile())
+        XCTAssertEqual(s.parts.map(\.name), ["声 ch1", "声 ch10"])
+        XCTAssertEqual(s.parts[0].notes.map(\.pitch), [60, 64])
+        XCTAssertEqual(s.parts[0].notes[1].beat, 1); XCTAssertEqual(s.parts[0].notes[1].length, 1)
+        XCTAssertTrue(s.parts[1].isDrum)
+        XCTAssertEqual(s.tempo, [TempoEvent(beat: 0, bpm: 120), TempoEvent(beat: 2, bpm: 240)])
+        XCTAssertEqual(s.meter[0].num, 3)
+        XCTAssertThrowsError(try parseMidi(Data([1,2,3])))
+        let f = midiFile()
+        for n in 0..<f.count { _ = try? parseMidi(f.prefix(n)) }          // 途中で切れても落ちない
+        for i in f.indices { for b in [UInt8(0), 0x7F, 0xFF] { var g = f; g[i] = b; _ = try? parseMidi(g) } }
+    }
+    func testTime() {
+        var p = Project(name: ""); p.tempo = [.init(beat: 0, bpm: 120), .init(beat: 4, bpm: 60)]
+        XCTAssertEqual(p.seconds(6), 4); XCTAssertEqual(p.beat(4), 6, accuracy: 1e-9)
+        XCTAssertEqual(p.beat(p.seconds(3.3)), 3.3, accuracy: 1e-9)
+        p.meter = [.init(beat: 0, num: 3, den: 4), .init(beat: 6, num: 4, den: 4)]
+        XCTAssertEqual(p.bars(until: 14), [0, 3, 6, 10])
+    }
+    func testRender() throws {
+        var p = Project(name: ""); p.tempo[0].bpm = 120
+        var t = Track(name: "a"); t.notes = [Note(beat: 1, length: 1, pitch: 60), Note(beat: 2, length: 2, pitch: 67)]
+        t.fx.comp = true; t.fx.high = 3
+        let x = tone(0.3) { _ in 200 }
+        let s = renderTrack(t, p, voice: Voice(x, vowelSeconds: 0, root: midi(200)), song: nil)
+        XCTAssertEqual(s.l.count, 96960, accuracy: 2)
+        XCTAssertEqual(s.l[0..<23990].map { abs($0) }.max(), 0)
+        XCTAssertEqual(cents(Array(s.l[26000..<46000]), 60).sorted()[25], 0, accuracy: 10)
+        XCTAssertEqual(cents(Array(s.l[52000..<90000]), 67).sorted()[40], 0, accuracy: 10)
+        t.volume = 24; t.pan = 1; p.tracks = [t]
+        let m = mixdown([s], p.gains())
+        XCTAssertEqual(m.l.map { abs($0) }.max(), 0)
+        XCTAssertLessThanOrEqual(m.r.map { abs($0) }.max()!, 0.9661)
+        XCTAssertEqual(m.r.count, s.l.count)
+        XCTAssertEqual(wavData(m.l, m.r).count, 44 + m.l.count * 6)
+        var q = t; q.volume = 0; q.mute = true; XCTAssertTrue(t.sameSound(q)); q.transpose = 1; XCTAssertFalse(t.sameSound(q))
+        t.mode = .oneShot; t.choke = true
+        XCTAssertGreaterThan(renderTrack(t, p, voice: Voice(x, vowelSeconds: 0, root: 60), song: nil).l.count, 48000)
+    }
+    func testLimiterQuiet() {   // 小さい音は変えない
+        let x = tone(0.1) { _ in 300 }.map { $0 * 0.5 }
+        let m = mixdown([Stem(l: x)], [(1, 1)])
+        for i in x.indices { XCTAssertEqual(m.l[i], x[i], accuracy: 1e-5) }
+    }
+    func testSpeed() {
+        let x = tone(1) { _ in 200 }; let t0 = Date()
+        let v = Voice(x, vowelSeconds: 0, root: 55); let t1 = Date()
+        for k in 0..<100 { _ = v.tuned(pitch: Double(50 + k % 20), length: 24000, flatten: true, stretch: true, formant: 0) }
+        print("PERF analyze1s", t1.timeIntervalSince(t0), "100notes", Date().timeIntervalSince(t1))
+    }
+}

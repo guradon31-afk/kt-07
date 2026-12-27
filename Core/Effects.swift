@@ -1,0 +1,95 @@
+import Foundation
+
+struct Biquad {
+    var b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0
+    enum Kind { case highPass, lowShelf, peak, highShelf }
+    init(_ kind: Kind, _ f: Double, db: Double = 0, q: Double = 0.707) {
+        let A = pow(10, db / 40), w = 2 * Double.pi * f / sampleRate
+        let c = cos(w), al = sin(w) / (2 * q), s = 2 * sqrt(A) * al
+        var a0 = 1.0
+        switch kind {
+        case .highPass:
+            b0 = (1 + c) / 2; b1 = -(1 + c); b2 = b0; a0 = 1 + al; a1 = -2 * c; a2 = 1 - al
+        case .peak:
+            b0 = 1 + al * A; b1 = -2 * c; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * c; a2 = 1 - al / A
+        case .lowShelf:
+            b0 = A * ((A + 1) - (A - 1) * c + s); b1 = 2 * A * ((A - 1) - (A + 1) * c); b2 = A * ((A + 1) - (A - 1) * c - s)
+            a0 = (A + 1) + (A - 1) * c + s; a1 = -2 * ((A - 1) + (A + 1) * c); a2 = (A + 1) + (A - 1) * c - s
+        case .highShelf:
+            b0 = A * ((A + 1) + (A - 1) * c + s); b1 = -2 * A * ((A - 1) + (A + 1) * c); b2 = A * ((A + 1) + (A - 1) * c - s)
+            a0 = (A + 1) - (A - 1) * c + s; a1 = 2 * ((A - 1) - (A + 1) * c); a2 = (A + 1) - (A - 1) * c - s
+        }
+        b0 /= a0; b1 /= a0; b2 /= a0; a1 /= a0; a2 /= a0
+    }
+    func run(_ x: inout [Float]) {
+        var z1 = 0.0, z2 = 0.0
+        x.withUnsafeMutableBufferPointer { p in
+            for i in p.indices {
+                let v = Double(p[i]), y = b0 * v + z1
+                z1 = b1 * v - a1 * y + z2; z2 = b2 * v - a2 * y
+                p[i] = Float(y)
+            }
+        }
+    }
+}
+
+extension Effects {
+    func apply(_ l: inout [Float], _ r: inout [Float]?) {
+        var f: [Biquad] = []
+        if lowCut > 20.5 { f.append(Biquad(.highPass, lowCut)) }
+        if low != 0 { f.append(Biquad(.lowShelf, 150, db: low)) }
+        if mid != 0 { f.append(Biquad(.peak, midFreq, db: mid, q: 1)) }
+        if high != 0 { f.append(Biquad(.highShelf, 6000, db: high)) }
+        for b in f { b.run(&l); if r != nil { b.run(&r!) } }
+        guard comp else { return }
+        let att = exp(-1 / (0.005 * sampleRate)), rel = exp(-1 / (0.1 * sampleRate))
+        var env = 0.0
+        for i in l.indices {
+            let peak = Double(max(abs(l[i]), r.map { abs($0[i]) } ?? 0))
+            env = peak + (env - peak) * (peak > env ? att : rel)
+            let over = 20 * log10(max(env, 1e-6)) - threshold
+            let g = Float(pow(10, ((over > 0 ? over * (1 / ratio - 1) : 0) + makeup) / 20))
+            l[i] *= g; if r != nil { r![i] *= g }
+        }
+    }
+}
+
+/// 先読み式リミッター。再生と書き出しで共用し、処理中にメモリを確保しない
+final class Limiter {
+    static let look = 240
+    private let n = Limiter.look, ceiling: Float = 0.966     // -0.3dB
+    private let dl, dr, g, q: UnsafeMutablePointer<Float>
+    private let qi: UnsafeMutablePointer<Int>
+    private var i = 0, head = 0, tail = 0
+    private var sum: Double = 0
+    init() {
+        func make() -> UnsafeMutablePointer<Float> {
+            let p = UnsafeMutablePointer<Float>.allocate(capacity: Limiter.look + 1); p.initialize(repeating: 0, count: Limiter.look + 1); return p
+        }
+        dl = make(); dr = make(); g = make(); q = make()
+        qi = .allocate(capacity: n + 1); qi.initialize(repeating: 0, count: n + 1)
+        reset()
+    }
+    deinit { dl.deallocate(); dr.deallocate(); g.deallocate(); q.deallocate(); qi.deallocate() }
+    func reset() {
+        for k in 0...n { dl[k] = 0; dr[k] = 0; g[k] = 1 }
+        i = 0; head = 0; tail = 0; sum = Double(n)
+    }
+    /// 出力はlook個ぶん遅れる
+    func process(_ l: inout Float, _ r: inout Float) {
+        let peak = max(abs(l), abs(r))
+        let want: Float = peak > ceiling ? ceiling / peak : 1
+        let cap = n + 1
+        while tail > head, q[(tail - 1) % cap] >= want { tail -= 1 }
+        q[tail % cap] = want; qi[tail % cap] = i; tail += 1
+        while qi[head % cap] < i - n { head += 1 }
+        let low = q[head % cap]
+        let k = i % n
+        sum += Double(low) - Double(g[k]); g[k] = low
+        let gain = Float(sum / Double(n))
+        let ol = dl[k], or = dr[k]
+        dl[k] = l; dr[k] = r
+        l = max(-ceiling, min(ceiling, ol * gain)); r = max(-ceiling, min(ceiling, or * gain))
+        i += 1
+    }
+}

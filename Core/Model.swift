@@ -1,0 +1,146 @@
+import Foundation
+
+let sampleRate = 48_000.0
+
+struct TempoEvent: Codable, Equatable { var beat: Double; var bpm: Double }
+struct MeterEvent: Codable, Equatable { var beat: Double; var num: Int; var den: Int }
+
+struct Note: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var beat: Double
+    var length: Double
+    var pitch: Int
+    var velocity: Double = 0.8
+}
+
+struct Media: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String
+    var file: String            // プロジェクトフォルダ内のファイル名
+    var duration: Double
+    var hasVideo: Bool
+}
+
+struct Clip: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String
+    var media: UUID
+    var start: Double           // 秒（素材ファイルの先頭から）
+    var vowel: Double           // ここまでは等速、ここから先を伸ばす
+    var end: Double
+    var root: Double = 60       // 元の音程（MIDI番号、小数可）
+}
+
+enum PlayMode: String, Codable, CaseIterable, Identifiable {
+    case tune, speed, oneShot, song
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .tune: return "音程合わせ（声質を保つ）"
+        case .speed: return "再生速度で音程を変える"
+        case .oneShot: return "そのまま鳴らす（打楽器）"
+        case .song: return "曲をそのまま流す"
+        }
+    }
+}
+
+struct Effects: Codable, Equatable {
+    var lowCut = 20.0           // Hz（20以下で無効）
+    var low = 0.0, mid = 0.0, high = 0.0   // dB
+    var midFreq = 1500.0
+    var comp = false
+    var threshold = -18.0, ratio = 3.0, makeup = 0.0
+}
+
+struct Track: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String
+    var clip: UUID?
+    var mode: PlayMode = .tune
+    var notes: [Note] = []
+    var transpose = 0
+    var flatten = true
+    var stretch = true          // 音符の長さまで素材を伸ばす
+    var choke = false           // 次の音で前の音を切る
+    var formant = 0.0           // 半音
+    var attack = 0.003, release = 0.02
+    var offset = 0.0            // 秒（song用）
+    var volume = 0.0            // dB
+    var pan = 0.0
+    var mute = false, solo = false
+    var fx = Effects()
+
+    /// 音量・パン以外（＝鳴らし直しが必要な設定）が同じか
+    func sameSound(_ o: Track) -> Bool {
+        var a = self, b = o
+        for k in [\Track.volume, \Track.pan] { a[keyPath: k] = 0; b[keyPath: k] = 0 }
+        for k in [\Track.mute, \Track.solo] { a[keyPath: k] = false; b[keyPath: k] = false }
+        a.name = ""; b.name = ""
+        return a == b
+    }
+}
+
+struct Project: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name: String
+    var tempo = [TempoEvent(beat: 0, bpm: 140)]
+    var meter = [MeterEvent(beat: 0, num: 4, den: 4)]
+    var media: [Media] = []
+    var clips: [Clip] = []
+    var tracks: [Track] = []
+    var master = 0.0
+
+    func seconds(_ beat: Double) -> Double {
+        var t = 0.0
+        for (i, e) in tempo.enumerated() {
+            let next = i + 1 < tempo.count ? tempo[i + 1].beat : .infinity
+            if beat <= next { return t + (beat - e.beat) * 60 / e.bpm }
+            t += (next - e.beat) * 60 / e.bpm
+        }
+        return t
+    }
+
+    func beat(_ seconds: Double) -> Double {
+        var t = 0.0
+        for (i, e) in tempo.enumerated() {
+            let next = i + 1 < tempo.count ? tempo[i + 1].beat : .infinity
+            let span = (next - e.beat) * 60 / e.bpm
+            if seconds <= t + span { return e.beat + (seconds - t) * e.bpm / 60 }
+            t += span
+        }
+        return 0
+    }
+
+    /// 小節線の位置。拍子の変更に追従する
+    func bars(until limit: Double) -> [Double] {
+        var out: [Double] = []
+        for (i, m) in meter.enumerated() {
+            let next = i + 1 < meter.count ? min(meter[i + 1].beat, limit) : limit
+            let len = Double(m.num) * 4 / Double(m.den)
+            guard len > 0 else { continue }
+            var b = m.beat
+            while b < next - 1e-6 { out.append(b); b += len }
+        }
+        return out
+    }
+
+    var lastBeat: Double { tracks.flatMap(\.notes).map { $0.beat + $0.length }.max() ?? 0 }
+
+    func gains() -> [(Float, Float)] {
+        let solo = tracks.contains(where: \.solo)
+        let m = pow(10, master / 20)
+        return tracks.map { t in
+            if t.mute || (solo && !t.solo) { return (0, 0) }
+            let g = pow(10, t.volume / 20) * m
+            // 中央で0dBになるパン
+            return (Float(g * min(1, 1 - t.pan)), Float(g * min(1, 1 + t.pan)))
+        }
+    }
+}
+
+func noteName(_ p: Int) -> String {
+    let n = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+    return n[((p % 12) + 12) % 12] + String(Int((Double(p) / 12).rounded(.down)) - 1)
+}
+func hz(_ midi: Double) -> Double { 440 * pow(2, (midi - 69) / 12) }
+func midi(_ hz: Double) -> Double { 69 + 12 * log2(hz / 440) }
