@@ -20,6 +20,7 @@ jobs:
               tail -30 log.txt; exit 1; }
       - name: pack
         run: |
+          plutil -p build/Build/Products/Release-iphoneos/Kite.app/Info.plist | grep -E 'Version|Identifier|Encryption|FileSharing|Icon|Launch'
           mkdir -p out/Payload
           cp -R build/Build/Products/Release-iphoneos/Kite.app out/Payload/
           cd out && zip -qry k.ipa Payload

@@ -15,3 +15,5 @@ build/
 *.p12
 *.mobileprovision
 *.cer
+App/Info.plist
+*.p8
