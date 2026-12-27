@@ -19,17 +19,14 @@ jobs:
               { echo '```'; grep -E 'error:' log.txt | sort -u | head -50; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
               tail -30 log.txt; exit 1; }
       - name: pack
-        env:
-          ZIP_PASS: ${{ secrets.ZIP_PASS }}
         run: |
           mkdir -p out/Payload
           cp -R build/Build/Products/Release-iphoneos/Kite.app out/Payload/
-          cd out && zip -qry k.ipa Payload && rm -rf Payload
-          # 公開リポジトリの成果物は他人も落とせるので、合言葉がなければ渡さない
-          if [ -z "$ZIP_PASS" ]; then echo "::error::Secret ZIP_PASS is not set"; exit 1; fi
-          zip -q -P "$ZIP_PASS" k.zip k.ipa && rm k.ipa
+          cd out && zip -qry k.ipa Payload
+          # 公開リポジトリの成果物は他人も落とせるので、公開鍵で暗号化して渡す
+          openssl smime -encrypt -aes256 -binary -outform DER -in k.ipa -out k.bin ../.github/k.pem
       - uses: actions/upload-artifact@v4
         with:
           name: k
-          path: out/k.zip
+          path: out/k.bin
           retention-days: 1
