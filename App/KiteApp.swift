@@ -101,6 +101,7 @@ struct EditorView: View {
             }
         }
         .onReceive(clock) { _ in editor.tick() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in editor.lowMemory() }
         .onDisappear { editor.close() }
         .alert("お知らせ", isPresented: Binding(get: { editor.message != nil }, set: { if !$0 { editor.message = nil } })) {
             Button("OK") {}
@@ -125,6 +126,13 @@ struct EditorView: View {
             }
             Spacer()
             if editor.busy { ProgressView() }
+            TimelineView(.periodic(from: .now, by: 2)) { tl in
+                let _ = tl.date
+                let low = MediaIO.freeMemory < 400
+                Text("\(MediaIO.usedMemory)MB").font(.caption2).monospacedDigit()
+                    .foregroundStyle(low ? Color.orange : Color.secondary)
+                    .accessibilityLabel("使用メモリ \(MediaIO.usedMemory)メガバイト")
+            }
         }
         .labelStyle(.iconOnly)
         .padding(.horizontal).padding(.vertical, 10)

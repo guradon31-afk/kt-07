@@ -29,6 +29,7 @@ func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem
         let notes = t.notes.sorted { $0.beat < $1.beat }
         struct Key: Hashable { var pitch: Int; var length: Int }
         var cache: [Key: [Float]] = [:]
+        var kept = 0
         let rel = max(1, Int(t.release * sampleRate)), att = max(1, Int(t.attack * sampleRate))
         for (i, note) in notes.enumerated() {
             let at = Int(p.seconds(note.beat) * sampleRate)
@@ -49,6 +50,8 @@ func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem
                 case .speed: wave = voice.sped(pitch: Double(pitch), length: want)
                 default: wave = Array(voice.x.prefix(want))
                 }
+                kept += wave.count
+                if kept > 10_000_000 { cache = [:]; kept = wave.count }    // 約40MBまで
                 cache[key] = wave
             }
             let n = wave.count
@@ -66,34 +69,4 @@ func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem
     }
     t.fx.apply(&stem.l, &stem.r)
     return stem
-}
-
-/// 全トラックを混ぜてステレオにする
-func mixdown(_ stems: [Stem], _ gains: [(Float, Float)]) -> (l: [Float], r: [Float]) {
-    let n = zip(stems, gains).filter { $0.1.0 > 0 || $0.1.1 > 0 }.map { $0.0.l.count }.max() ?? 0
-    var l = [Float](repeating: 0, count: n + Limiter.look), r = l
-    for (s, g) in zip(stems, gains) where g.0 > 0 || g.1 > 0 {
-        for i in s.l.indices { l[i] += s.l[i] * g.0; r[i] += (s.r?[i] ?? s.l[i]) * g.1 }
-    }
-    let lim = Limiter()
-    for i in l.indices { lim.process(&l[i], &r[i]) }
-    return (Array(l.dropFirst(Limiter.look)), Array(r.dropFirst(Limiter.look)))
-}
-
-func wavData(_ l: [Float], _ r: [Float]) -> Data {
-    let n = min(l.count, r.count), bytes = n * 6
-    var d = Data(capacity: 44 + bytes)
-    func put(_ v: Int, _ size: Int) { for k in 0..<size { d.append(UInt8(v >> (8 * k) & 255)) } }
-    d.append(contentsOf: "RIFF".utf8); put(36 + bytes, 4); d.append(contentsOf: "WAVEfmt ".utf8)
-    put(16, 4); put(1, 2); put(2, 2); put(Int(sampleRate), 4); put(Int(sampleRate) * 6, 4); put(6, 2); put(24, 2)
-    d.append(contentsOf: "data".utf8); put(bytes, 4)
-    var body = [UInt8](); body.reserveCapacity(bytes)
-    for i in 0..<n {
-        for v in [l[i], r[i]] {
-            let s = Int((max(-1, min(1, v)) * 8_388_607).rounded())
-            body.append(UInt8(s & 255)); body.append(UInt8(s >> 8 & 255)); body.append(UInt8(s >> 16 & 255))
-        }
-    }
-    d.append(contentsOf: body)
-    return d
 }

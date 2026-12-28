@@ -8,7 +8,7 @@ private final class Shared {
     let position = UnsafeMutablePointer<Int>.allocate(capacity: 1)
     let loop = UnsafeMutablePointer<Int>.allocate(capacity: 2)     // 始まりと終わり。終わりが0なら繰り返さない
     let limiter = Limiter()
-    var stems: [Stem] = []                 // エンジン停止中だけ差し替える
+    var stems: [Bank] = []                 // エンジン停止中だけ差し替える
     init() {
         gains.initialize(repeating: 0, count: Self.maxTracks * 2)
         meters.initialize(repeating: 0, count: Self.maxTracks + 1)
@@ -35,15 +35,7 @@ private final class Shared {
         let at = position.pointee
         for t in 0..<min(stems.count, Self.maxTracks) {
             let gl = gains[t * 2], gr = gains[t * 2 + 1]
-            var peak: Float = 0
-            let count = min(frames, stems[t].l.count - at)
-            if count > 0, gl > 0 || gr > 0 {
-                stems[t].l.withUnsafeBufferPointer { a in
-                    for i in 0..<count { let v = a[at + i]; l[i] += v * gl; peak = max(peak, abs(v)) }
-                    if stems[t].r == nil { for i in 0..<count { r[i] += a[at + i] * gr } }
-                }
-                stems[t].r?.withUnsafeBufferPointer { b in for i in 0..<count { r[i] += b[at + i] * gr } }
-            }
+            let peak = gl > 0 || gr > 0 ? stems[t].mix(l, r, at: at, frames: frames, gl, gr) : 0
             meters[t] = max(peak * max(gl, gr), meters[t] * 0.85)
         }
         var top: Float = 0
@@ -60,6 +52,7 @@ final class Player {
     private let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 2)!
     private var source: AVAudioSourceNode!
     private let gate = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
+    private let reader = DispatchQueue(label: "reader", qos: .userInitiated)
     private(set) var playing = false
 
     init() {
@@ -106,11 +99,21 @@ final class Player {
         gate.pointee = false; playing = false
         for i in 0...Shared.maxTracks { shared.meters[i] = 0 }
     }
-    func load(_ stems: [Stem]) {
+    func load(_ stems: [Bank]) {
         let resume = playing
         engine.stop()                       // 止めてから差し替える
         shared.stems = stems
         if resume { try? play() }
+    }
+    /// 2秒先までを裏で読み込んでおき、再生中の読み込み待ちを防ぐ
+    func prefetch() {
+        let banks = shared.stems, at = shared.position.pointee, from = shared.loop[0], loops = shared.loop[1] > 0
+        reader.async {
+            for b in banks {
+                b.prefetch(at, Int(sampleRate * 2))
+                if loops { b.prefetch(from, Int(sampleRate)) }
+            }
+        }
     }
     func setGains(_ g: [(Float, Float)]) {
         for (i, v) in g.prefix(Shared.maxTracks).enumerated() { shared.gains[i * 2] = v.0; shared.gains[i * 2 + 1] = v.1 }

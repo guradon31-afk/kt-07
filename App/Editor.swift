@@ -3,7 +3,7 @@ import Observation
 
 /// 鳴らし直しを減らすための記憶
 struct RenderCache {
-    struct Entry { var track: Track; var clips: [Clip]; var tempo: [TempoEvent]; var overlap: Overlap; var stem: Stem }
+    struct Entry { var track: Track; var clips: [Clip]; var tempo: [TempoEvent]; var overlap: Overlap; var stem: Bank }
     var stems: [UUID: Entry] = [:]
     var voices: [UUID: (clip: Clip, voice: Voice)] = [:]
     var items = ItemCache()
@@ -37,9 +37,9 @@ func loadVoice(_ c: Clip, _ p: Project) async throws -> Voice? {
 func renderAll(_ p: Project, _ old: RenderCache) async throws -> RenderCache {
     var next = RenderCache()
     next.items = old.items
-    next.items.trim()
     for t in p.tracks {
         try Task.checkCancellation()
+        if MediaIO.freeMemory < 300 { next.items = ItemCache() }     // 残りが少なければ作業用の音を捨てる
         let clip = p.clips.first { $0.id == t.clip }
         let used = t.mode == .items ? p.clips.filter { c in t.items.contains { $0.takes.contains { $0.clip == c.id } } } : clip.map { [$0] } ?? []
         if let clip, t.mode != .song, t.mode != .items, next.voices[clip.id] == nil {
@@ -60,7 +60,7 @@ func renderAll(_ p: Project, _ old: RenderCache) async throws -> RenderCache {
                 return try await MediaIO.decode(Files.dir(p.id).appendingPathComponent(m.file), from: a, to: b)
             }
         } else { stem = renderTrack(t, p, voice: voice, song: song) }
-        next.stems[t.id] = .init(track: t, clips: used, tempo: p.tempo, overlap: p.overlap, stem: stem)
+        next.stems[t.id] = .init(track: t, clips: used, tempo: p.tempo, overlap: p.overlap, stem: Bank(stem))
     }
     return next
 }
@@ -92,7 +92,7 @@ final class Editor {
     var dir: URL { Files.dir(project.id) }
     var canUndo: Bool { !past.isEmpty }
     var canRedo: Bool { !future.isEmpty }
-    var length: Double { cache.stems.values.map { Double($0.stem.l.count) / sampleRate }.max() ?? 0 }
+    var length: Double { cache.stems.values.map { Double($0.stem.count) / sampleRate }.max() ?? 0 }
 
     /// すべての変更はここを通す。続けざまの変更（つまみ操作など）は1回分の取り消しにまとめる
     func edit(_ change: (inout Project) -> Void) {
@@ -303,14 +303,14 @@ final class Editor {
                 cache = next
                 let ids = p.tracks.map(\.id)
                 // 音量などだけの変更では再生を途切れさせない
-                if next.changed || ids != loaded { player.load(p.tracks.map { next.stems[$0.id]?.stem ?? Stem() }); loaded = ids }
+                if next.changed || ids != loaded { player.load(p.tracks.map { next.stems[$0.id]?.stem ?? Bank(Stem()) }); loaded = ids; player.prefetch() }
                 player.setGains(project.gains())
             } catch is CancellationError { return } catch { message = error.localizedDescription }
             busy = false
         }
     }
 
-    func seek(_ s: Double) { player.seconds = s; cursor += 1 }
+    func seek(_ s: Double) { player.seconds = s; cursor += 1; player.prefetch() }
 
     func toggle() {
         if playing { player.stop(); playing = false; return }
@@ -320,7 +320,13 @@ final class Editor {
     }
     func tick() {
         guard playing else { return }
+        player.prefetch()
         if (loopSeconds == nil && player.seconds > length + 0.3) || !player.running { player.stop(); playing = false }
+    }
+    /// iOSからメモリ不足の知らせが来たら、作り直せるものと古い取り消し履歴を捨てる
+    func lowMemory() {
+        cache.items = ItemCache(); cache.voices = [:]
+        if past.count > 10 { past.removeFirst(past.count - 10) }
     }
     func close() { player.stop(); playing = false; try? Files.save(project) }
 
@@ -337,11 +343,14 @@ final class Editor {
         do {
             return try await Task.detachedValue {
                 let c = try await renderAll(p, old)
-                let m = mixdown(p.tracks.map { c.stems[$0.id]?.stem ?? Stem() }, p.gains())
-                guard !m.l.isEmpty else { throw AppError("鳴っているトラックがありません") }
+                let banks = p.tracks.map { c.stems[$0.id]?.stem ?? Bank(Stem()) }, gains = p.gains()
+                let frames = zip(banks, gains).filter { $0.1.0 > 0 || $0.1.1 > 0 }.map { $0.0.count }.max() ?? 0
+                guard frames > 0 else { throw AppError("鳴っているトラックがありません") }
                 let safe = p.name.replacingOccurrences(of: "/", with: "-")
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent((safe.isEmpty ? "mix" : safe) + ".wav")
-                try wavData(m.l, m.r).write(to: url, options: .atomic)
+                let out = try WavWriter(url, frames: frames)
+                try mixdown(banks, gains) { l, r, n in try Task.checkCancellation(); try out.add(l, r, n) }
+                try out.close()
                 return url
             }
         } catch { message = error.localizedDescription; return nil }

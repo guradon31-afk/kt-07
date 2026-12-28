@@ -1,9 +1,22 @@
 import AVFoundation
 import UIKit
+import os
 
 struct AppError: LocalizedError { var errorDescription: String?; init(_ s: String) { errorDescription = s } }
 
 enum MediaIO {
+    /// あと何MB使えるか
+    static var freeMemory: Int { Int(os_proc_available_memory()) / 1_048_576 }
+    /// 今何MB使っているか（iOSが強制終了の判断に使う値）
+    static var usedMemory: Int {
+        var info = task_vm_info_data_t()
+        var n = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+        let r = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(n)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &n) }
+        }
+        return r == KERN_SUCCESS ? Int(info.phys_footprint) / 1_048_576 : 0
+    }
+
     /// 指定範囲だけを48kHzで読む。大きな動画でもメモリを使いすぎない
     static func read(_ url: URL, from start: Double, to end: Double?, chunk: (UnsafeBufferPointer<Float>, Int) -> Void) async throws {
         let asset = AVURLAsset(url: url)

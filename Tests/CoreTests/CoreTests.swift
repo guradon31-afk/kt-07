@@ -16,6 +16,12 @@ func cents(_ x: [Float], _ target: Double) -> [Double] {
     return f[10..<(f.count - 10)].map { $0 > 0 ? 1200 * log2($0 / hz(target)) : 9999 }
 }
 
+func mixed(_ s: [Stem], _ g: [(Float, Float)]) -> (l: [Float], r: [Float]) {
+    var l: [Float] = [], r: [Float] = []
+    mixdown(s.map { Bank($0) }, g) { a, b, n in l += UnsafeBufferPointer(start: a, count: n); r += UnsafeBufferPointer(start: b, count: n) }
+    return (l, r)
+}
+
 final class CoreTests: XCTestCase {
     func testDetect() {
         for m in [40.0, 52, 57.3, 69, 81] {
@@ -94,18 +100,23 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(cents(Array(s.l[26000..<46000]), 60).sorted()[25], 0, accuracy: 10)
         XCTAssertEqual(cents(Array(s.l[52000..<90000]), 67).sorted()[40], 0, accuracy: 10)
         t.volume = 24; t.pan = 1; p.tracks = [t]
-        let m = mixdown([s], p.gains())
+        let m = mixed([s], p.gains())
         XCTAssertEqual(m.l.map { abs($0) }.max(), 0)
         XCTAssertLessThanOrEqual(m.r.map { abs($0) }.max()!, 0.9661)
         XCTAssertEqual(m.r.count, s.l.count)
-        XCTAssertEqual(wavData(m.l, m.r).count, 44 + m.l.count * 6)
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".wav")
+        let w = try WavWriter(url, frames: m.l.count); try w.add(m.l, m.r, m.l.count); try w.close()
+        let d = [UInt8](try Data(contentsOf: url)); try FileManager.default.removeItem(at: url)
+        XCTAssertEqual(d.count, 44 + m.l.count * 6); XCTAssertEqual(Array(d[0..<4]), Array("RIFF".utf8))
+        let k = 60000, v = Int32(bitPattern: UInt32(d[44 + k * 6 + 3]) << 8 | UInt32(d[44 + k * 6 + 4]) << 16 | UInt32(d[44 + k * 6 + 5]) << 24) >> 8
+        XCTAssertEqual(Float(v) / 8_388_607, m.r[k], accuracy: 1e-6)
         var q = t; q.volume = 0; q.mute = true; XCTAssertTrue(t.sameSound(q)); q.transpose = 1; XCTAssertFalse(t.sameSound(q))
         t.mode = .oneShot; t.choke = true
         XCTAssertGreaterThan(renderTrack(t, p, voice: Voice(x, vowelSeconds: 0, root: 60), song: nil).l.count, 48000)
     }
     func testLimiterQuiet() {   // 小さい音は変えない
         let x = tone(0.1) { _ in 300 }.map { $0 * 0.5 }
-        let m = mixdown([Stem(l: x)], [(1, 1)])
+        let m = mixed([Stem(l: x)], [(1, 1)])
         for i in x.indices { XCTAssertEqual(m.l[i], x[i], accuracy: 1e-5) }
     }
     func testSpeed() {

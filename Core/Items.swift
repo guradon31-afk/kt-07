@@ -438,10 +438,14 @@ struct ItemCache {
     var waves: [WaveKey: Stem] = [:]
     var sources: [SourceKey: Stereo] = [:]
     private(set) var samples = 0
-    mutating func keep(_ k: WaveKey, _ s: Stem) { waves[k] = s; samples += s.l.count * 2 }
-    mutating func keep(_ k: SourceKey, _ s: Stereo) { sources[k] = s; samples += s.l.count * 2 }
-    /// 約150MBを超えたら作り直す
-    mutating func trim() { if samples > 40_000_000 { self = ItemCache() } }
+    private static let limit = 20_000_000                       // 約80MB
+    mutating func keep(_ k: WaveKey, _ s: Stem) { room(s.l.count * 2); waves[k] = s }
+    mutating func keep(_ k: SourceKey, _ s: Stereo) { room(s.l.count * 2); sources[k] = s }
+    /// 上限を超えるときは、いったん全部捨てる
+    private mutating func room(_ n: Int) {
+        if samples + n > Self.limit { self = ItemCache() }
+        samples += n
+    }
 }
 
 private let shortSource = 30.0      // 秒。これより長いソースは必要な所だけ読む
