@@ -10,7 +10,20 @@ permissions:
   contents: read
 concurrency: send
 jobs:
+  pre:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 .github/tools/pre.py
+        env:
+          TEAM_ID: ${{ secrets.TEAM_ID }}
+          BUNDLE_ID: ${{ secrets.BUNDLE_ID }}
+          KEY_ID: ${{ secrets.KEY_ID }}
+          ISSUER_ID: ${{ secrets.ISSUER_ID }}
+          KEY_P8: ${{ secrets.KEY_P8 }}
   run:
+    needs: pre
     runs-on: ${{ inputs.os }}
     timeout-minutes: 40
     env:
@@ -24,13 +37,7 @@ jobs:
         env:
           KEY_P8: ${{ secrets.KEY_P8 }}
         run: |
-          bad=0
-          for k in TEAM_ID BUNDLE_ID KEY_ID ISSUER_ID KEY_P8; do
-            if [ -z "${!k}" ]; then echo "::error::Secret $k is not set"; bad=1; fi
-          done
-          [ $bad = 0 ] || exit 1
           printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/key.p8"
-          openssl pkey -in "$RUNNER_TEMP/key.p8" -noout || { echo "::error::KEY_P8 is not a valid key (paste the whole file)"; exit 1; }
       - name: xcode
         run: |
           X=$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)
