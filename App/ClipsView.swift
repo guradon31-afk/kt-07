@@ -27,7 +27,7 @@ struct ClipsView: View {
                 Button("ファイルから動画・音声を選ぶ") { files = true }
             }
             Section("元の動画・音声") {
-                ForEach(editor.project.media) { m in
+                ForEach(editor.project.media.filter { !$0.made }) { m in
                     HStack {
                         Image(systemName: m.hasVideo ? "film" : "music.note")
                         Text(m.name).lineLimit(1)
@@ -42,7 +42,7 @@ struct ClipsView: View {
                 ForEach(editor.project.clips) { c in
                     Button { editing = c } label: {
                         HStack {
-                            Text(c.name); Spacer()
+                            Text(c.name); if c.edit != nil { Image(systemName: "wand.and.stars").foregroundStyle(.yellow).font(.caption) }; Spacer()
                             Text(String(format: "%@  %.2f秒", noteName(Int(c.root.rounded())), c.end - c.start)).foregroundStyle(.secondary)
                         }
                     }.foregroundStyle(.primary)
@@ -80,8 +80,13 @@ struct ClipsView: View {
 struct ClipEditor: View {
     let editor: Editor
     @State var clip: Clip
-    var auto = false                 // 開いたときに音程を検出する
+    let auto: Bool                   // 開いたときに音程を検出する
+    init(editor: Editor, clip: Clip, auto: Bool = false) {
+        self.editor = editor; self.auto = auto
+        _clip = State(initialValue: clip.unbaked)
+    }
     @Environment(\.dismiss) private var dismiss
+    @State private var shaping = false
     @State private var peaks: [Float] = []
     @State private var left = 0.0
     @State private var span = 5.0
@@ -120,6 +125,10 @@ struct ClipEditor: View {
                         Stepper("試す音: \(noteName(note))", value: $note, in: 24...96)
                         Button("鳴らす") { play(note) }.buttonStyle(.bordered)
                     }
+                    Button { shaping = true } label: {
+                        Label(clip.edit == nil ? "声を加工する（長さ・音程・音量）" : "声の加工を続ける", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
+                    }.buttonStyle(.borderedProminent).disabled(clip.end - clip.start > 30)
+                    if clip.end - clip.start > 30 { Text("加工できるのは30秒までです").font(.caption).foregroundStyle(.secondary) }
                     if let error { Text(error).foregroundStyle(.red).font(.callout) }
                     TextField("素材の名前", text: $clip.name).textFieldStyle(.roundedBorder)
                 }.padding()
@@ -129,14 +138,13 @@ struct ClipEditor: View {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        editor.edit { p in
-                            if let i = p.clips.firstIndex(where: { $0.id == clip.id }) { p.clips[i] = clip } else { p.clips.append(clip) }
-                        }
-                        dismiss()
-                    }
+                        working = true
+                        Task { if await editor.saveClip(clip) { dismiss() } else { error = editor.message; editor.message = nil }; working = false }
+                    }.disabled(working)
                 }
             }
             .interactiveDismissDisabled()
+            .fullScreenCover(isPresented: $shaping) { if let url { VoiceEditor(editor: editor, url: url, clip: $clip) } }
             .task {
                 span = min(total, max(2, (clip.end - clip.start) * 2))
                 left = clamp(clip.start - span * 0.2)
@@ -245,9 +253,15 @@ struct ClipEditor: View {
             defer { working = false }
             do {
                 let x = try await Task.detachedValue { () async throws -> [Float] in
-                    let m = try await MediaIO.decode(url, from: c.start, to: c.end).mono
-                    guard let pitch else { return m }
-                    let v = Voice(m, vowelSeconds: c.vowel - c.start, root: c.root)
+                    let s = try await MediaIO.decode(url, from: c.start, to: c.end)
+                    guard let pitch else { return s.mono }
+                    var m = s.mono, vowel = c.vowel - c.start, center = c.root
+                    if let e = c.edit?.fitted(start: c.start, end: c.end), !e.isPlain {
+                        let t = detectPitch(m), f = e.fill ? t.filled() : t
+                        m = render(e, Stereo(l: m, r: nil), Voice(m, vowelSeconds: 0, root: c.root, pitch: f)).l
+                        vowel = e.toOutput(vowel); center = root(e, f.f0) ?? center
+                    }
+                    let v = Voice(m, vowelSeconds: vowel, root: center)
                     return v.tuned(pitch: Double(pitch), length: max(m.count, 24_000), flatten: true, stretch: true, formant: 0)
                 }
                 try editor.player.preview(x)

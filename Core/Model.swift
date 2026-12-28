@@ -19,6 +19,7 @@ struct Media: Codable, Equatable, Identifiable {
     var file: String            // プロジェクトフォルダ内のファイル名
     var duration: Double
     var hasVideo: Bool
+    var made = false            // 加工で作った音（一覧には出さない）
 }
 
 struct Clip: Codable, Hashable, Identifiable {
@@ -29,6 +30,8 @@ struct Clip: Codable, Hashable, Identifiable {
     var vowel: Double           // ここまでは等速、ここから先を伸ばす
     var end: Double
     var root: Double = 60       // 元の音程（MIDI番号、小数可）
+    var edit: VoiceEdit?        // 声の加工。mediaは加工済みの音を指す
+    var raw: RawClip?           // 加工前の切り出し
 }
 
 enum PlayMode: String, Codable, CaseIterable, Identifiable {

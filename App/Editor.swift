@@ -87,7 +87,7 @@ final class Editor {
     private(set) var cursor = 0
     @ObservationIgnored private var loaded: [UUID] = []
 
-    init(_ p: Project) { project = p; selected = p.tracks.first?.id; refresh() }
+    init(_ p: Project) { project = p; selected = p.tracks.first?.id; sweep(); refresh() }
 
     var dir: URL { Files.dir(project.id) }
     var canUndo: Bool { !past.isEmpty }
@@ -108,6 +108,53 @@ final class Editor {
     func track(_ id: UUID?) -> Track? { project.tracks.first { $0.id == id } }
     func editTrack(_ id: UUID, _ change: (inout Track) -> Void) {
         edit { p in if let i = p.tracks.firstIndex(where: { $0.id == id }) { change(&p.tracks[i]) } }
+    }
+
+    // MARK: 素材の保存
+
+    /// 加工があれば音を作って素材にする。元の範囲と加工の内容も残すので、何度でもやり直せる
+    func saveClip(_ c: Clip) async -> Bool {
+        var c = c
+        if let e = c.edit?.fitted(start: c.start, end: c.end), !e.isPlain {
+            guard let m = project.media.first(where: { $0.id == c.media }) else { message = "元のファイルがありません"; return false }
+            busy = true; defer { busy = false }
+            let from = dir.appendingPathComponent(m.file), file = "made-\(UUID().uuidString).wav", to = dir.appendingPathComponent(file), raw = c
+            do {
+                let (count, center) = try await Task.detachedValue { () async throws -> (Int, Double?) in
+                    let s = try await MediaIO.decode(from, from: raw.start, to: raw.end), t = detectPitch(s.mono), f = e.fill ? t.filled() : t
+                    let y = render(e, s, Voice(s.mono, vowelSeconds: 0, root: raw.root, pitch: f))
+                    let w = try WavWriter(to, frames: y.l.count)
+                    try y.l.withUnsafeBufferPointer { l in try (y.r ?? y.l).withUnsafeBufferPointer { r in
+                        if let a = l.baseAddress, let b = r.baseAddress { try w.add(a, b, l.count) }
+                    } }
+                    try w.close()
+                    return (y.l.count, root(e, f.f0))
+                }
+                let made = Media(name: c.name, file: file, duration: Double(count) / sampleRate, hasVideo: false, made: true)
+                c.raw = RawClip(media: c.media, start: c.start, vowel: c.vowel, end: c.end, root: c.root)
+                c.edit = e; c.media = made.id
+                c.vowel = min(made.duration - 0.01, max(0, e.toOutput(raw.vowel - raw.start)))
+                c.start = 0; c.end = made.duration; c.root = center ?? c.root
+                edit { $0.media.append(made); put(c, &$0) }
+                return true
+            } catch { message = "加工した音を作れませんでした: \(error.localizedDescription)"; return false }
+        }
+        c.edit = nil; c.raw = nil
+        edit { put(c, &$0) }
+        return true
+    }
+    private func put(_ c: Clip, _ p: inout Project) {
+        if let i = p.clips.firstIndex(where: { $0.id == c.id }) { p.clips[i] = c } else { p.clips.append(c) }
+        // もう使っていない加工済みの音を一覧から外す（ファイルは次に開いたとき消す）
+        let used = Set(p.clips.map(\.media)).union(p.tracks.flatMap(\.items).flatMap(\.takes).compactMap(\.media))
+        p.media.removeAll { $0.made && !used.contains($0.id) }
+    }
+    /// 取り消し履歴が空のとき（開いた直後）だけ、使われていない加工済みファイルを消す
+    private func sweep() {
+        let used = Set(project.media.map(\.file))
+        for f in (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? [] where f.hasPrefix("made-") && !used.contains(f) {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent(f))
+        }
     }
 
     // MARK: アイテム

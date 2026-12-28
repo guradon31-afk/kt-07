@@ -118,6 +118,7 @@ final class Player {
     func setGains(_ g: [(Float, Float)]) {
         for (i, v) in g.prefix(Shared.maxTracks).enumerated() { shared.gains[i * 2] = v.0; shared.gains[i * 2 + 1] = v.1 }
     }
+    func stopPreview() { audition.stop() }
     func preview(_ x: [Float]) throws {
         guard !x.isEmpty, let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(x.count)) else { return }
         b.frameLength = b.frameCapacity

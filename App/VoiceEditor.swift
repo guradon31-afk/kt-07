@@ -1,0 +1,363 @@
+import SwiftUI
+
+/// 素材の声を、時間・音程・音量・声質の線で加工する画面
+struct VoiceEditor: View {
+    let editor: Editor
+    let url: URL
+    @Binding var clip: Clip
+    @Environment(\.dismiss) private var dismiss
+
+    private enum Page: Int { case time, pitch, gain, formant }
+    private enum Tool: Hashable { case line, pen, erase, move }
+    @State private var page = Page.time
+    @State private var tool = Tool.line
+    @State private var snap = true
+    @State private var edit: VoiceEdit
+    @State private var past: [VoiceEdit] = []
+    @State private var future: [VoiceEdit] = []
+    @State private var source: Stereo?
+    @State private var track = PitchTrack(f0: [])        // 検出した元の音程
+    @State private var voices: [Bool: Voice] = [:]       // 途切れを埋めるかどうかで別
+    @State private var output: Stereo?
+    @State private var shape: [Float] = []               // 加工後の波形（1msごと）
+    @State private var left = 0.0
+    @State private var span = 1.0
+    @State private var low = 48.0                        // 音程画面の下端と幅
+    @State private var tall = 24.0
+    @State private var cursor = 0.0
+    @State private var playedAt: Date?
+    @State private var began: CGPoint?
+    @State private var dead: CGPoint?
+    @State private var zooming = false
+    @State private var origin = (left: 0.0, span: 0.0, low: 0.0, tall: 0.0)
+    @State private var before: VoiceEdit?
+    @State private var grabbed: Int?
+    @State private var picked: Int?
+    @State private var lastAt: (Int, Float)?
+    @State private var seconds = 3.0
+    @State private var asking = false
+    @State private var error: String?
+
+    init(editor: Editor, url: URL, clip: Binding<Clip>) {
+        self.editor = editor; self.url = url; _clip = clip
+        let c = clip.wrappedValue
+        _edit = State(initialValue: c.edit?.fitted(start: c.start, end: c.end) ?? VoiceEdit(start: c.start, end: c.end))
+    }
+
+    private var f0: [Double] { edit.fill ? track.filled().f0 : track.f0 }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 8) {
+                Picker("画面", selection: $page) {
+                    Text("時間").tag(Page.time); Text("音程").tag(Page.pitch); Text("音量").tag(Page.gain); Text("声質").tag(Page.formant)
+                }.pickerStyle(.segmented)
+                if page != .time {
+                    HStack {
+                        Picker("道具", selection: $tool) {
+                            Text("直線").tag(Tool.line); Text("ペン").tag(Tool.pen); Text("戻す").tag(Tool.erase); Text("移動").tag(Tool.move)
+                        }.pickerStyle(.segmented)
+                        if page == .pitch { Toggle("半音", isOn: $snap).toggleStyle(.button) }
+                    }
+                }
+                GeometryReader { g in
+                    ZStack {
+                        Canvas { ctx, s in draw(ctx, s) }
+                        TimelineView(.animation(paused: playedAt == nil)) { tl in
+                            Canvas { ctx, s in
+                                let t = playedAt.map { cursor + tl.date.timeIntervalSince($0) } ?? cursor
+                                ctx.fill(Path(CGRect(x: x(min(t, edit.outLength), s), y: 0, width: 1.5, height: Double(s.height))), with: .color(.green))
+                            }
+                        }.allowsHitTesting(false)
+                        if source == nil { ProgressView() }
+                    }
+                    .background(Color(white: 0.08)).contentShape(Rectangle())
+                    .gesture(drag(g.size)).simultaneousGesture(zoom(g.size))
+                }
+                Text(hint).font(.caption2).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
+                actions
+                HStack(spacing: 24) {
+                    Button("先頭へ", systemImage: "backward.end.fill") { stop(); cursor = 0 }
+                    Button("再生", systemImage: playedAt == nil ? "play.fill" : "stop.fill") { playedAt == nil ? play() : stop() }.font(.title2)
+                    Button("元の音") { playOriginal() }.labelStyle(.titleOnly).font(.callout)
+                    Spacer()
+                    Button("取り消す", systemImage: "arrow.uturn.backward") { undo() }.disabled(past.isEmpty)
+                    Button("やり直す", systemImage: "arrow.uturn.forward") { redo() }.disabled(future.isEmpty)
+                }.labelStyle(.iconOnly).padding(.horizontal, 6)
+                if let error { Text(error).font(.caption).foregroundStyle(.red) }
+            }
+            .padding(10)
+            .navigationTitle("声の加工").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { stop(); dismiss() } }
+                ToolbarItem(placement: .principal) { Text(String(format: "%.2f秒 → %.2f秒", edit.length, edit.outLength)).font(.caption).monospacedDigit() }
+                ToolbarItem(placement: .confirmationAction) { Button("完了") { stop(); clip.edit = edit.isPlain ? nil : edit; dismiss() } }
+            }
+            .task { await load() }
+            .task(id: edit) { await rebuild() }
+            .task(id: playedAt) {
+                guard playedAt != nil else { return }
+                try? await Task.sleep(for: .seconds(max(0.05, edit.outLength - cursor)))
+                if !Task.isCancelled { playedAt = nil }
+            }
+            .alert("シンセ化", isPresented: $asking) {
+                TextField("秒数", value: $seconds, format: .number).keyboardType(.decimalPad)
+                Button("実行") { synth() }
+                Button("キャンセル", role: .cancel) {}
+            } message: { Text("音程を平らに、音量を一定にして、「伸ばし始め」から後ろをこの長さまで伸ばします") }
+        }
+    }
+
+    private var hint: String {
+        switch page {
+        case .time: return "右端をドラッグで伸縮。タップで緑の線を置き「点を追加」。ピンクの点を動かすと、その両側だけが伸び縮みします"
+        case .pitch: return "オレンジ＝元の音程、黄色＝変えた音程。直線で横になぞると平らになります。2本指で拡大"
+        case .gain: return "なぞった高さが音量の増減（dB）になります"
+        case .formant: return "上げると幼い声、下げると太い声になります"
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack {
+                Button("シンセ化", systemImage: "wand.and.stars") { asking = true }.buttonStyle(.borderedProminent)
+                switch page {
+                case .time:
+                    Button("点を追加") { change { e in picked = e.addPoint(out: cursor) } }
+                    Button("点を削除") { if let i = picked { change { e in if i < e.warp.count - 1 { e.warp.remove(at: i) } }; picked = nil } }
+                        .disabled(picked == nil || picked == edit.warp.count - 1)
+                    Button("2倍") { change { $0.setLength($0.outLength * 2) } }
+                    Button("時間を元に戻す") { change { $0.warp = [WarpPoint(src: $0.length, out: $0.length)] }; picked = nil }
+                case .pitch:
+                    Button("平らにする") { flatten() }
+                    Button("揺れを半分") { change { $0.reduceWobble(f0, keep: 0.5) } }
+                    Button("半音上") { nudge(1) }
+                    Button("半音下") { nudge(-1) }
+                    Toggle("途切れを埋める", isOn: Binding(get: { edit.fill }, set: { v in change { $0.fill = v } })).toggleStyle(.button)
+                    Button("音程を元に戻す") { change { $0.clear(\.pitch, 0, $0.pitch.count); $0.fill = false } }
+                case .gain:
+                    Button("音量をそろえる") { if let s = source { change { $0.evenOut(s.mono) } } }
+                    Button("音量を元に戻す") { change { $0.clear(\.gain, 0, $0.gain.count) } }
+                case .formant:
+                    Button("声質を元に戻す") { change { $0.clear(\.formant, 0, $0.formant.count) } }
+                }
+            }.buttonStyle(.bordered).controlSize(.small)
+        }
+    }
+
+    // MARK: 編集
+
+    private func change(_ f: (inout VoiceEdit) -> Void) {
+        var e = edit; f(&e)
+        guard e != edit else { return }
+        remember(edit); edit = e
+    }
+    private func remember(_ e: VoiceEdit) { past.append(e); if past.count > 60 { past.removeFirst() }; future = [] }
+    private func undo() { guard let e = past.popLast() else { return }; future.append(edit); edit = e; picked = nil }
+    private func redo() { guard let e = future.popLast() else { return }; past.append(edit); edit = e; picked = nil }
+    private func flatten() {
+        let v = edit.current(f0).filter { $0 > 0 }.sorted()
+        guard !v.isEmpty else { error = "音程が見つかりません"; return }
+        let m = v[v.count / 2]
+        change { $0.flatten(to: snap ? m.rounded() : m) }
+    }
+    private func nudge(_ d: Double) {
+        let now = edit.current(f0)
+        change { e in for k in e.pitch.indices {
+            if e.pitch[k] > 0 { e.pitch[k] += Float(d) } else if k < now.count, now[k] > 0 { e.pitch[k] = Float(now[k] + d) }
+        } }
+    }
+    private func synth() {
+        guard let s = source else { return }
+        let v = max(0, clip.vowel - clip.start), n = max(0.1, min(30, seconds))
+        change { $0.synthesize(s.mono, track.f0, vowel: v, seconds: n) }
+        picked = nil; left = 0; span = edit.outLength * 1.08; page = .time
+    }
+
+    // MARK: 音
+
+    private func load() async {
+        let u = url, a = clip.start, b = clip.end
+        do {
+            let (s, t) = try await Task.detachedValue { () async throws -> (Stereo, PitchTrack) in
+                let s = try await MediaIO.decode(u, from: a, to: b); return (s, detectPitch(s.mono))
+            }
+            source = s; track = t
+            span = edit.outLength * 1.08
+            let v = edit.current(t.f0).filter { $0 > 0 }
+            if let lo = v.min(), let hi = v.max() { low = (lo + hi) / 2 - max(8, (hi - lo) / 2 + 3); tall = max(16, hi - lo + 6) }
+            await rebuild()
+        } catch { self.error = error.localizedDescription }
+    }
+    private func rebuild() async {
+        guard let s = source else { return }
+        try? await Task.sleep(for: .milliseconds(200))
+        if Task.isCancelled { return }
+        let e = edit, t = track, old = voices[e.fill], r = clip.root
+        guard let (v, y, p) = try? await Task.detachedValue({ () async throws -> (Voice, Stereo, [Float]) in
+            let v = old ?? Voice(s.mono, vowelSeconds: 0, root: r, pitch: e.fill ? t.filled() : t)
+            let y = render(e, s, v)
+            var p = [Float](repeating: 0, count: y.l.count / 48 + 1)
+            for i in y.l.indices { p[i / 48] = max(p[i / 48], abs(y.l[i])) }
+            return (v, y, p)
+        }), !Task.isCancelled else { return }
+        voices[e.fill] = v; output = y; shape = p
+    }
+    private func play() {
+        guard let y = output else { return }
+        if cursor >= edit.outLength - 0.02 { cursor = 0 }
+        start(Array(y.mono.dropFirst(Int(cursor * sampleRate))))
+        playedAt = Date()
+    }
+    private func playOriginal() { if let s = source { stop(); start(s.mono) } }
+    private func start(_ x: [Float]) { do { try editor.player.preview(x) } catch { self.error = error.localizedDescription } }
+    private func stop() { playedAt = nil; editor.player.stopPreview() }
+
+    // MARK: 操作
+
+    private func x(_ t: Double, _ s: CGSize) -> Double { (t - left) / span * Double(s.width) }
+    private func time(_ p: CGPoint, _ s: CGSize) -> Double { left + Double(p.x) / Double(s.width) * span }
+    private var bounds: (Double, Double) {
+        switch page { case .gain: return (-24, 18); case .formant: return (-12, 12); default: return (low, low + tall) }
+    }
+    private func value(_ p: CGPoint, _ s: CGSize) -> Float {
+        let (a, b) = bounds, v = b - Double(p.y) / Double(s.height) * (b - a)
+        return Float(page == .pitch ? (snap ? v.rounded() : v) : max(a, min(b, abs(v) < 0.4 ? 0 : v)))
+    }
+    private func frame(_ p: CGPoint, _ s: CGSize) -> Int { Int(edit.toSource(max(0, min(edit.outLength, time(p, s)))) / VoiceEdit.step) }
+    private var key: WritableKeyPath<VoiceEdit, [Float]> { page == .gain ? \.gain : page == .formant ? \.formant : \.pitch }
+
+    private func drag(_ s: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0).onChanged { g in
+            if zooming { dead = g.startLocation }
+            if dead == g.startLocation { return }
+            if began != g.startLocation {
+                began = g.startLocation; origin = (left, span, low, tall); before = edit; lastAt = nil; grabbed = nil
+                if page == .time {
+                    let px = Double(g.startLocation.x)
+                    let gaps: [Double] = edit.warp.map { (p: WarpPoint) -> Double in abs(x(p.out, s) - px) }
+                    if let d = gaps.min(), d < 24, let k = gaps.firstIndex(of: d) { grabbed = k; picked = k }
+                }
+            }
+            if hypot(Double(g.translation.width), Double(g.translation.height)) < 5 { return }
+            let dt = Double(g.translation.width) / Double(s.width) * span
+            if page == .time {
+                if let k = grabbed, let b = before { var e = b; e.movePoint(k, to: b.warp[k].out + dt); edit = e } else { left = max(0, origin.left - dt) }
+                return
+            }
+            switch tool {
+            case .move:
+                left = max(0, origin.left - dt)
+                if page == .pitch { low = max(0, min(120 - tall, origin.low + Double(g.translation.height) / Double(s.height) * tall)) }
+            case .line:
+                guard let b = before else { return }
+                var e = b
+                e.line(key, (frame(g.startLocation, s), value(g.startLocation, s)), (frame(g.location, s), value(g.location, s)))
+                edit = e
+            case .pen:
+                let now = (frame(g.location, s), value(g.location, s))
+                edit.line(key, lastAt ?? (frame(g.startLocation, s), value(g.startLocation, s)), now)
+                lastAt = now
+            case .erase:
+                let now = frame(g.location, s)
+                edit.clear(key, lastAt?.0 ?? frame(g.startLocation, s), now)
+                lastAt = (now, 0)
+            }
+        }.onEnded { g in
+            defer { began = nil; dead = nil; before = nil; grabbed = nil; lastAt = nil }
+            if zooming || dead == g.startLocation { return }
+            if hypot(Double(g.translation.width), Double(g.translation.height)) < 5 {
+                stop(); cursor = max(0, min(edit.outLength, time(g.location, s)))
+                if page == .time, grabbed == nil { picked = nil }
+                return
+            }
+            if let b = before, b != edit { remember(b) }
+        }
+    }
+    private func zoom(_ s: CGSize) -> some Gesture {
+        MagnifyGesture().onChanged { g in
+            if !zooming {
+                zooming = true; dead = began
+                if let b = before { edit = b }          // 1本目の指で描いた分は取り消す
+                before = nil; origin = (left, span, low, tall)
+            }
+            let ax = Double(g.startAnchor.x), mid = origin.left + origin.span * ax
+            span = max(0.05, min(max(1, edit.outLength * 2), origin.span / Double(g.magnification)))
+            left = max(0, mid - span * ax)
+            if page == .pitch, tool == .move {
+                let c = origin.low + origin.tall / 2
+                tall = max(5, min(72, origin.tall / Double(g.magnification))); low = max(0, min(120 - tall, c - tall / 2))
+            }
+        }.onEnded { _ in zooming = false }
+    }
+
+    // MARK: 描画
+
+    private func draw(_ ctx: GraphicsContext, _ s: CGSize) {
+        let w = Double(s.width), h = Double(s.height)
+        // 加工後の波形
+        var wave = Path()
+        if !shape.isEmpty {
+            for px in 0..<Int(w) {
+                let a = Int((left + Double(px) / w * span) * 1000), b = max(a + 1, Int((left + Double(px + 1) / w * span) * 1000))
+                guard a >= 0, a < shape.count else { continue }
+                var v: Float = 0
+                for k in stride(from: a, to: min(b, shape.count), by: max(1, (b - a) / 32)) { v = max(v, shape[k]) }
+                let y = max(1, Double(min(1, v)) * h * (page == .time ? 0.9 : 0.6))
+                wave.addRect(CGRect(x: Double(px), y: (h - y) / 2, width: 1, height: y))
+            }
+        }
+        ctx.fill(wave, with: .color(.white.opacity(page == .time ? 0.75 : 0.14)))
+        ctx.fill(Path(CGRect(x: x(edit.outLength, s), y: 0, width: max(0, w - x(edit.outLength, s)), height: h)), with: .color(.black.opacity(0.5)))
+        if page == .time {
+            let v = edit.toOutput(max(0, clip.vowel - clip.start))
+            ctx.fill(Path(CGRect(x: x(v, s), y: 0, width: 1, height: h)), with: .color(.yellow.opacity(0.7)))
+            for (k, p) in edit.warp.enumerated() {
+                let px = x(p.out, s), on = picked == k
+                ctx.fill(Path(CGRect(x: px - (on ? 1.5 : 1), y: 0, width: on ? 3 : 2, height: h)), with: .color(.pink))
+                ctx.fill(Path(ellipseIn: CGRect(x: px - 8, y: h / 2 - 8, width: 16, height: 16)), with: .color(on ? .white : .pink))
+            }
+            // 区間ごとの伸縮率
+            var from = WarpPoint(src: 0, out: 0)
+            for p in edit.warp {
+                let r = (p.out - from.out) / max(0.001, p.src - from.src), a = x(from.out, s), b = x(p.out, s)
+                if b - a > 40 { ctx.draw(Text(String(format: "%.2f倍", r)).font(.caption2).foregroundStyle(.pink), at: CGPoint(x: (max(a, 0) + min(b, w)) / 2, y: 12)) }
+                from = p
+            }
+            return
+        }
+        let (lo, hi) = bounds
+        func y(_ v: Double) -> Double { (hi - v) / (hi - lo) * h }
+        if page == .pitch {
+            for p in Int(lo.rounded(.up))...Int(hi) {
+                let c = p % 12 == 0
+                ctx.fill(Path(CGRect(x: 0, y: y(Double(p)), width: w, height: c ? 1 : 0.5)), with: .color(.white.opacity(c ? 0.45 : 0.16)))
+                if c || h / (hi - lo) > 14 { ctx.draw(Text(noteName(p)).font(.system(size: 9)).foregroundStyle(.secondary), at: CGPoint(x: 3, y: y(Double(p)) - 6), anchor: .leading) }
+            }
+        } else {
+            for v in stride(from: lo, through: hi, by: page == .gain ? 6 : 3) {
+                ctx.fill(Path(CGRect(x: 0, y: y(v), width: w, height: v == 0 ? 1.5 : 0.5)), with: .color(.white.opacity(v == 0 ? 0.6 : 0.2)))
+                ctx.draw(Text(String(format: "%+.0f", v)).font(.system(size: 9)).foregroundStyle(.secondary), at: CGPoint(x: 3, y: y(v) - 6), anchor: .leading)
+            }
+        }
+        func curve(_ n: Int, _ at: (Int) -> Double?) -> Path {
+            var path = Path(), open = false
+            for k in 0..<n {
+                let px = x(edit.toOutput(Double(k) * VoiceEdit.step), s)
+                guard px > -20, px < w + 20, let v = at(k) else { open = false; continue }
+                if open { path.addLine(to: CGPoint(x: px, y: y(v))) } else { path.move(to: CGPoint(x: px, y: y(v))); open = true }
+            }
+            return path
+        }
+        if page == .pitch {
+            let f = f0
+            ctx.stroke(curve(f.count) { f[$0] > 0 ? midi(f[$0]) : nil }, with: .color(.orange), lineWidth: 1.5)
+            // 音程のない所に引いた線は、効かないことが分かるよう薄く描く
+            ctx.stroke(curve(edit.pitch.count) { edit.pitch[$0] > 0 ? Double(edit.pitch[$0]) : nil }, with: .color(.yellow.opacity(0.35)), lineWidth: 2.5)
+            ctx.stroke(curve(min(f.count, edit.pitch.count)) { edit.pitch[$0] > 0 && f[$0] > 0 ? Double(edit.pitch[$0]) : nil }, with: .color(.yellow), lineWidth: 2.5)
+        } else {
+            let c = edit[keyPath: key]
+            ctx.stroke(curve(c.count) { Double(c[$0]) }, with: .color(.yellow), lineWidth: 2.5)
+        }
+    }
+}

@@ -70,7 +70,7 @@ struct ItemSheet: View {
             if let r = project.region(t) { LabeledContent("長さ", value: String(format: "%.3f秒", r.length)) }
             Menu("切り出した素材から選ぶ") { ForEach(project.clips) { c in Button(c.name) { assign(clip: c, media: nil) } } }
                 .disabled(project.clips.isEmpty)
-            Menu("読み込み済みのファイルから選ぶ") { ForEach(project.media) { m in Button(m.name) { assign(clip: nil, media: m) } } }
+            Menu("読み込み済みのファイルから選ぶ") { ForEach(project.media.filter { !$0.made }) { m in Button(m.name) { assign(clip: nil, media: m) } } }
                 .disabled(project.media.isEmpty)
             Button("新しいファイルを選ぶ") { files = true }
             if clip != nil || media != nil {

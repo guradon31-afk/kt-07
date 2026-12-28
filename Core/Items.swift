@@ -575,6 +575,7 @@ func decodeProject(_ data: Data) throws -> Project {
     guard var p = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
     p.merge(try object(Project(name: ""))) { a, _ in a }
     let takeBase = try object(Take()), itemBase = try object(Item(beat: 0, length: 1))
+    p["media"] = fill(p["media"], ["made": false])
     p["tracks"] = fill(p["tracks"], try object(Track(name: ""))).map { t -> [String: Any] in
         var t = t
         t["items"] = fill(t["items"], itemBase).map { i -> [String: Any] in

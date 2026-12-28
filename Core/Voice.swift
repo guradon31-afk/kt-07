@@ -8,11 +8,11 @@ final class Voice {
     private let pitch: PitchTrack
     private var marks: [(pos: Double, period: Double, voiced: Bool)] = []
 
-    init(_ x: [Float], vowelSeconds: Double, root: Double) {
+    init(_ x: [Float], vowelSeconds: Double, root: Double, pitch: PitchTrack? = nil) {
         self.x = x
         self.vowel = max(0, min(Double(x.count), vowelSeconds * sampleRate))
         self.root = root
-        self.pitch = detectPitch(x)
+        self.pitch = pitch ?? detectPitch(x)
         makeMarks()
     }
 
@@ -35,6 +35,14 @@ final class Voice {
             marks.append((pos, T, true))
             p = pos + T
         }
+    }
+
+    /// 次の目印までの実際の間隔。検出した周期より正確なので、音程を変えない所が元の音と一致する
+    private func period(_ m: Int) -> Double {
+        let g = marks[m]
+        guard m + 1 < marks.count, marks[m + 1].voiced else { return g.period }
+        let d = marks[m + 1].pos - g.pos
+        return abs(d / g.period - 1) < 0.2 ? d : g.period
     }
 
     @inline(__always) private static func read(_ x: [Float], _ p: Double) -> Float {
@@ -84,10 +92,19 @@ final class Voice {
     }
 
     private func synth(_ x: [Float], _ n: Int, ratio: Double, flat: Double?, formant: Double, _ source: (Double) -> Double) -> [Float] {
+        grains(x, n, step: { period, _ in flat.map { sampleRate / $0 } ?? (period / ratio) }, formant: { _ in formant }, source: source)
+    }
+
+    /// 音程・声質・時間を、元の音の位置ごとに変える。targetがnilの所は元の音程のまま
+    func shaped(_ x: [Float], _ n: Int, target: (Double) -> Double?, formant: (Double) -> Double, source: (Double) -> Double) -> [Float] {
+        grains(x, n, step: { period, src in target(src).map { sampleRate / $0 } ?? period }, formant: formant, source: source)
+    }
+
+    private func grains(_ x: [Float], _ n: Int, step stepAt: (Double, Double) -> Double, formant: (Double) -> Double, source: (Double) -> Double) -> [Float] {
         var out = [Float](repeating: 0, count: max(0, n)), w = out
         guard !marks.isEmpty else { return out }
-        let warp = pow(2, formant / 12), end = Double(x.count)
-        var t = 0.0, m = 0, last = -Double.infinity, seed: UInt32 = 1
+        let end = Double(x.count)
+        var t = 0.0, m = 0, last = -240.0, seed: UInt32 = 1
         while t < Double(n) {
             let src = source(t)
             if src > end { break }
@@ -103,8 +120,8 @@ final class Voice {
                 }
             }
             last = src
-            let step = !g.voiced ? g.period : flat.map { sampleRate / $0 } ?? (g.period / ratio)
-            let warpNow = g.voiced ? warp : 1
+            let step = !g.voiced ? g.period : stepAt(period(m), src)
+            let warpNow = g.voiced ? pow(2, formant(src) / 12) : 1
             // 低くするときは窓を広げて隙間をなくす
             let half = max(g.period, min(step, g.period * 1.5)) / warpNow
             let a = max(0, Int((t - half).rounded(.up))), b = min(n - 1, Int((t + half).rounded(.down)))
