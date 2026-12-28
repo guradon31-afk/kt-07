@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(Stretch)
+import Stretch
+#endif
 
 // MARK: フェード
 
@@ -55,15 +58,29 @@ enum ChannelMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 enum PitchMethod: String, Codable, CaseIterable, Identifiable {
-    case voice, music, tape
+    case voice, speech, music, light, window, tape
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .voice: return "声・単音向き（声質を保つ）"
-        case .music: return "曲・和音向き"
+        case .voice: return "ソロ：歌・単音"
+        case .speech: return "ソロ：話し声"
+        case .music: return "曲・和音（高音質）"
+        case .light: return "曲・和音（軽量）"
+        case .window: return "単純窓（機械っぽい音）"
         case .tape: return "速さで変える（テープ式）"
         }
     }
+    var note: String {
+        switch self {
+        case .voice: return "声質を保ちます。1人の声や単音の楽器に。和音には向きません（30秒まで）"
+        case .speech: return "子音はそのままの速さで残し、母音だけを伸縮します。セリフの伸縮に（30秒まで）"
+        case .music: return "和音や曲、複数の声に。声質を保つかどうかを選べます"
+        case .light: return "アタックがはっきり残ります。ドラムや短い音に"
+        case .window: return "窓を短くするほどロボットのような音になります"
+        case .tape: return "音程を上げると短く、下げると長くなります"
+        }
+    }
+    var solo: Bool { self == .voice || self == .speech }
 }
 enum Timebase: String, Codable, CaseIterable, Identifiable {
     case time, position, beats
@@ -96,6 +113,8 @@ struct Take: Codable, Hashable, Identifiable {
     var method = PitchMethod.voice
     var flatten = false
     var formant = 0.0
+    var keepFormant = false     // 曲・和音で声質を保つ
+    var window = 50.0, windowFade = 15.0    // ミリ秒
     var volume = 0.0, pan = 0.0
     var channels = ChannelMode.normal
     var invert = false, reverse = false
@@ -361,6 +380,22 @@ func stretch(_ l: [Float], _ r: [Float], speed: Double, _ n: Int) -> ([Float], [
     return (Array(ol[0..<n]), Array(or[0..<n]))
 }
 
+/// 決まった長さで切ってつなぐだけの方式
+func chop(_ x: [Float], speed: Double, window: Int, fade: Int, _ n: Int) -> [Float] {
+    let W = max(64, window), F = max(8, min(W / 2, fade)), hop = W - F
+    var out = [Float](repeating: 0, count: n + W), at = 0
+    while at < n {
+        let s = Int(Double(at) * speed)
+        if s >= x.count { break }
+        for j in 0..<W where s + j < x.count {
+            let up = at == 0 ? 1 : min(1, Float(j) / Float(F)), down = min(1, Float(W - j) / Float(F))
+            out[at + j] += x[s + j] * min(up, down)
+        }
+        at += hop
+    }
+    return Array(out[0..<n])
+}
+
 typealias SourceLoader = (_ media: UUID, _ from: Double, _ to: Double) async throws -> Stereo
 
 struct ItemCache {
@@ -417,7 +452,7 @@ func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout It
     else {
         var rate = t.rate
         if !t.keepPitch, rate != 1 { l = resample(l, rate, n + 4); r = resample(r, rate, n + 4); rate = 1 }
-        let voice = t.method == .voice && Double(l.count) / sampleRate <= shortSource
+        let voice = t.method.solo && Double(l.count) / sampleRate <= shortSource
         if voice, t.flatten || t.formant != 0 || ratio != 1 || rate != 1 {
             // 無音まで解析しないよう、音のある所までにする
             let used = min(l.count, max(1, loop ? l.count : R - o))
@@ -427,11 +462,21 @@ func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout It
             let v = Voice(mono, vowelSeconds: 0, root: root ?? 60)
             let flat = t.flatten ? root.map { hz($0 + t.pitch + (t.keepPitch ? 0 : 12 * log2(t.rate))) } : nil
             let same = cl == cr
-            l = v.shifted(cl, n, ratio: ratio, rate: rate, flat: flat, formant: t.formant)
-            r = same ? l : v.shifted(cr, n, ratio: ratio, rate: rate, flat: flat, formant: t.formant)
+            let run = t.method == .speech ? v.speech : v.shifted
+            l = run(cl, n, ratio, rate, flat, t.formant)
+            r = same ? l : run(cr, n, ratio, rate, flat, t.formant)
+        } else if t.method != .light, t.method != .window, ratio != 1 || rate != 1 || t.formant != 0 {
+            let used = min(l.count, max(1, Int((Double(n) * rate).rounded())))
+            var a = [Float](repeating: 0, count: n), b = a
+            ks_stretch(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio), Float(pow(2, t.formant / 12)), t.keepFormant || t.method.solo ? 1 : 0)
+            l = a; r = b
         } else if ratio != 1 || rate != 1 {
             let len = Int(Double(n) * ratio) + 4
-            (l, r) = stretch(l, r, speed: rate / ratio, len)
+            if t.method == .window {
+                // 音程を変えたあとの長さで窓を数える
+                let w = Int(t.window / 1000 * sampleRate * ratio), f = Int(t.windowFade / 1000 * sampleRate * ratio)
+                l = chop(l, speed: rate / ratio, window: w, fade: f, len); r = chop(r, speed: rate / ratio, window: w, fade: f, len)
+            } else { (l, r) = stretch(l, r, speed: rate / ratio, len) }
             if ratio != 1 { l = resample(l, ratio, n); r = resample(r, ratio, n) }
         }
         l = Array(l.prefix(n)); r = Array(r.prefix(n))

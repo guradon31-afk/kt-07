@@ -5,7 +5,9 @@ let package = Package(
     name: "Core",
     platforms: [.macOS(.v14), .iOS(.v17)],
     targets: [
-        .target(name: "Core", path: "Core"),
+        .target(name: "Stretch", path: "Stretch", exclude: ["third"], publicHeadersPath: "include"),
+        .target(name: "Core", dependencies: ["Stretch"], path: "Core"),
         .testTarget(name: "CoreTests", dependencies: ["Core"], path: "Tests/CoreTests"),
-    ]
+    ],
+    cxxLanguageStandard: .cxx17
 )

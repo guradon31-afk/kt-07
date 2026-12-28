@@ -188,6 +188,9 @@ struct ArrangeView: View {
             Menu {
                 Button("+0.1半音") { editor.pitchPicked(0.1) }
                 Button("-0.1半音") { editor.pitchPicked(-0.1) }
+                Picker("ピッチの方式", selection: Binding(get: { items.first?.take.method ?? .voice }, set: { m in editor.editItems(editor.picked) { $0.take.method = m } })) {
+                    ForEach(PitchMethod.allCases) { Text($0.label).tag($0) }
+                }.pickerStyle(.menu)
                 if let one { Button("0に戻す") { editor.pitchPicked(-one.take.pitch) } }
             } label: {
                 Text(one.map { String(format: "%+g", ($0.take.pitch * 100).rounded() / 100) } ?? "音程")

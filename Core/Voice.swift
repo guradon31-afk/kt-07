@@ -62,16 +62,47 @@ final class Voice {
         synth(channel, n, ratio: ratio, flat: flat, formant: formant) { $0 * rate }
     }
 
+    /// 話し声向け。子音や息は元の速さのまま残し、母音だけで長さを合わせる
+    func speech(_ channel: [Float], _ n: Int, ratio: Double, rate: Double, flat: Double?, formant: Double) -> [Float] {
+        let hop = Double(PitchTrack.hop), used = min(Double(channel.count), Double(n) * rate)
+        let frames = Int(used / hop)
+        guard rate != 1, frames > 2 else { return shifted(channel, n, ratio: ratio, rate: rate, flat: flat, formant: formant) }
+        let voiced = (0..<frames).map { pitch.at((Double($0) + 0.5) * hop) > 0 }
+        let v = Double(voiced.filter { $0 }.count) * hop, u = Double(frames) * hop - v
+        let room = Double(frames) * hop / rate - u
+        // 母音が少なすぎて無理が出るときは、全体を均等に伸縮する
+        guard v > 0, room > v * 0.2, room < v * 12 else { return shifted(channel, n, ratio: ratio, rate: rate, flat: flat, formant: formant) }
+        let speed = v / room
+        var at = [0.0]                       // 各コマの始まりの、出力での位置
+        for k in voiced { at.append(at.last! + (k ? hop / speed : hop)) }
+        var k = 0
+        return synth(channel, n, ratio: ratio, flat: flat, formant: formant) { t in
+            while k + 1 < at.count, at[k + 1] <= t { k += 1 }
+            if k >= frames { return Double(frames) * hop + (t - at[frames]) * rate }
+            return Double(k) * hop + (t - at[k]) * (voiced[k] ? speed : 1)
+        }
+    }
+
     private func synth(_ x: [Float], _ n: Int, ratio: Double, flat: Double?, formant: Double, _ source: (Double) -> Double) -> [Float] {
         var out = [Float](repeating: 0, count: max(0, n)), w = out
         guard !marks.isEmpty else { return out }
         let warp = pow(2, formant / 12), end = Double(x.count)
-        var t = 0.0, m = 0
+        var t = 0.0, m = 0, last = -Double.infinity, seed: UInt32 = 1
         while t < Double(n) {
             let src = source(t)
             if src > end { break }
             while m + 1 < marks.count, abs(marks[m + 1].pos - src) <= abs(marks[m].pos - src) { m += 1 }
             let g = marks[m]
+            // 無声音は目印にそろえず読み、伸ばすときは少しずらして「ジー」という音を防ぐ
+            var pos = g.pos
+            if !g.voiced {
+                pos = src
+                if abs(src - last - g.period) > 1 {
+                    seed = seed &* 1_664_525 &+ 1_013_904_223
+                    pos += (Double(seed >> 16) / 65536 - 0.5) * g.period
+                }
+            }
+            last = src
             let step = !g.voiced ? g.period : flat.map { sampleRate / $0 } ?? (g.period / ratio)
             let warpNow = g.voiced ? warp : 1
             // 低くするときは窓を広げて隙間をなくす
@@ -81,7 +112,7 @@ final class Voice {
                 for i in a...b {
                     let d = Double(i) - t
                     let win = Float(0.5 + 0.5 * cos(.pi * d / half))
-                    out[i] += Self.read(x, g.pos + d * warpNow) * win
+                    out[i] += Self.read(x, pos + d * warpNow) * win
                     w[i] += win
                 }
             }

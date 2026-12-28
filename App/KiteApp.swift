@@ -8,6 +8,7 @@ struct ProjectList: View {
     @State private var items: [Project] = []
     @State private var path: [UUID] = []
     @State private var naming = false
+    @State private var about = false
     @State private var name = ""
     @State private var doomed: Project?
     var body: some View {
@@ -25,7 +26,11 @@ struct ProjectList: View {
                 if items.isEmpty { ContentUnavailableView("まだ何もありません", systemImage: "waveform", description: Text("右上の＋で新しく作ります")) }
             }
             .navigationTitle("プロジェクト")
-            .toolbar { Button("新規", systemImage: "plus") { name = ""; naming = true } }
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { Button("ライセンス", systemImage: "info.circle") { about = true } }
+                ToolbarItem(placement: .topBarTrailing) { Button("新規", systemImage: "plus") { name = ""; naming = true } }
+            }
+            .sheet(isPresented: $about) { LicenseView() }
             .navigationDestination(for: UUID.self) { id in
                 EditorHost(id: id)
             }

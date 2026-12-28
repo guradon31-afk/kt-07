@@ -56,7 +56,7 @@ struct ItemSheet: View {
         editor.editItems(ids) { i in
             i.take.clip = clip?.id; i.take.media = media?.id
             i.take.name = clip?.name ?? media?.name ?? ""
-            if clip == nil { i.take.method = .music; i.take.flatten = false } else { i.take.method = .voice }
+            if clip == nil { i.take.method = .music; i.take.flatten = false } else if i.take.method == .music { i.take.method = .voice }
         }
     }
 
@@ -194,12 +194,19 @@ struct ItemSheet: View {
                 editor.editItems(ids) { $0.take.pitch = max(-60, min(60, $0.take.pitch + d)) }
             }), step: 1, range: -60...60, digits: 2)
             Picker("ピッチ操作モード", selection: bind(\.take.method, i)) { ForEach(PitchMethod.allCases) { Text($0.label).tag($0) } }
-            if i.take.method == .voice {
+            if i.take.method.solo {
                 Toggle("音程の揺れを平らにする", isOn: bind(\.take.flatten, i))
+            }
+            if i.take.method == .music { Toggle("声質を保つ", isOn: bind(\.take.keepFormant, i)) }
+            if i.take.method == .window {
+                NumberRow(title: "窓の長さ（ms）", value: bind(\.take.window, i), step: 5, range: 3...300, digits: 1)
+                NumberRow(title: "つなぎの長さ（ms）", value: bind(\.take.windowFade, i), step: 1, range: 1...150, digits: 1)
+            }
+            if i.take.method.solo || i.take.method == .music {
                 Knob(title: "声質（フォルマント）", value: bind(\.take.formant, i), range: -12...12)
             }
         } header: { Text("ピッチ") } footer: {
-            Text(items.count > 1 ? "複数選択中は、全部が同じだけ上下します" : i.take.method == .voice ? "声・単音向きは30秒までの音に使います" : "")
+            Text(i.take.method.note + (items.count > 1 ? "。ピッチは全部が同じだけ上下します" : ""))
         }
     }
     private func section(_ i: Item) -> some View {
@@ -270,7 +277,7 @@ struct ConvertSheet: View {
                     if !o.drum {
                         NumberRow(title: "ピッチ0の音（\(noteName(Int(o.base.rounded())))）", value: $o.base, step: 1, range: 0...127, digits: 2)
                         Picker("ピッチ操作モード", selection: $o.method) { ForEach(PitchMethod.allCases) { Text($0.label).tag($0) } }
-                        if o.method == .voice { Toggle("音程の揺れを平らにする", isOn: $o.flatten) }
+                        if o.method.solo { Toggle("音程の揺れを平らにする", isOn: $o.flatten) }
                     }
                     Toggle("音の強さを音量に使う", isOn: $o.velocity)
                     Toggle("短い素材をループする", isOn: $o.loop)

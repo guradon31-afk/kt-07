@@ -74,7 +74,7 @@ final class ItemTests: XCTestCase {
             XCTAssertGreaterThan(s.l[(s.l.count - 9000)...].map { abs($0) }.max()!, 0.1, line: line)
             XCTAssertLessThan(s.l.map { abs($0) }.max()!, 1.2, line: line)
         }
-        for m in [PitchMethod.voice, .music] {
+        for m in [PitchMethod.voice, .speech, .music, .light] {
             try await check(1.8, 64) { $0.method = m; $0.pitch = 7 }
             try await check(1.8, 50) { $0.method = m; $0.pitch = -7 }
             try await check(3.6, 57) { $0.method = m; $0.rate = 0.5 }
@@ -83,6 +83,76 @@ final class ItemTests: XCTestCase {
         }
         try await check(0.9, 69) { $0.method = .tape; $0.pitch = 12 }
         try await check(0.8, 62) { $0.method = .voice; $0.pitch = 5; $0.flatten = true }
+    }
+    func level(_ x: ArraySlice<Float>, _ f: Double) -> Double {      // ある高さの音の強さ
+        var a = 0.0, b = 0.0
+        for (i, v) in x.enumerated() {
+            let w = 0.5 - 0.5 * cos(2 * .pi * Double(i) / Double(x.count)), p = 2 * .pi * f * Double(i) / sampleRate
+            a += Double(v) * w * cos(p); b += Double(v) * w * sin(p)
+        }
+        return hypot(a, b) * 4 / Double(x.count)
+    }
+    func testChord() async throws {
+        let p = setup((0..<96000).map { i in Float([60.0, 64, 67].reduce(0) { $0 + 0.2 * sin(2 * .pi * hz($1) * Double(i) / sampleRate) }) })
+        for (pitch, rate) in [(5.0, 1.0), (-4, 1), (0, 0.6), (3, 1.4)] {
+            let s = try await render(p, [item(0, 1.2) { $0.pitch = pitch; $0.rate = rate }])
+            XCTAssertEqual(s.l.count, 57600)
+            for k in [60.0, 64, 67] {
+                XCTAssertEqual(level(s.l[12000..<50000], hz(k + pitch)), 0.2, accuracy: 0.03, "\(k) \(pitch) \(rate)")
+                XCTAssertEqual(level(s.r![12000..<50000], hz(k + pitch)), 0.1, accuracy: 0.015)      // 左右の比も保つ
+            }
+        }
+    }
+    func testShortMusic() async throws {    // 音MADで多い短い音
+        let p = setup(tone(0.06) { _ in 440 })
+        let s = try await render(p, [item(0, 0.06) { $0.pitch = 3 }])
+        XCTAssertEqual(s.l.count, 2880, accuracy: 1); XCTAssertGreaterThan(s.l.map { abs($0) }.max()!, 0.15)
+    }
+    func testAttack() async throws {        // 出だしの位置がずれない
+        let p = setup([Float](repeating: 0, count: 24000) + tone(0.5) { _ in 220 })
+        for m in PitchMethod.allCases where m != .tape {
+            let s = try await render(p, [item(0, 0.9) { $0.method = m; $0.pitch = 4 }])
+            let first = s.l.firstIndex { abs($0) > 0.1 } ?? 0
+            XCTAssertEqual(Double(first), 24000, accuracy: 1500, "\(m)")
+        }
+    }
+    func testSpeech() async throws {        // 子音の長さは変えず、母音だけ伸びる
+        var g = SystemRandomNumberGenerator()
+        let noise = (0..<9600).map { _ in Float.random(in: -0.2...0.2, using: &g) }
+        let p = setup(noise + tone(0.4) { _ in 220 } + noise)       // 0.2 + 0.4 + 0.2秒
+        func start(_ m: PitchMethod) async throws -> Double {
+            let s = try await render(p, [item(0, 1.6) { $0.method = m; $0.rate = 0.5 }])
+            let f = detectPitch(s.l).f0
+            return Double(f.indices.first { i in i + 4 < f.count && f[i..<(i + 4)].allSatisfy { abs($0 - 220) < 8 } } ?? 0) * 0.005
+        }
+        let a = try await start(.speech), b = try await start(.voice)
+        XCTAssertEqual(a, 0.2, accuracy: 0.04); XCTAssertEqual(b, 0.4, accuracy: 0.04)
+    }
+    func testWindowAndFormant() async throws {
+        let p = setup(tone(2) { _ in 220 })
+        let s = try await render(p, [item(0, 1.5) { $0.method = .window; $0.pitch = 12; $0.window = 30 }])
+        XCTAssertGreaterThan(s.l[60000...].map { abs($0) }.max()!, 0.2); XCTAssertLessThan(s.l.map { abs($0) }.max()!, 1.3)
+        let k = try await render(p, [item(0, 1.5) { $0.pitch = 7; $0.keepFormant = true }])
+        let c = cents(k.l, 64).sorted(); XCTAssertEqual(c[c.count / 2], 0, accuracy: 15)
+        // 1000Hz付近に山のある声で比べる
+        var ph = 0.0
+        var buzz: [Float] = []
+        for _ in 0..<96000 {
+            ph += 150 / sampleRate
+            var v = 0.0
+            for h in 1...30 { let f = 150 * Double(h), g = (f - 1000) / 300; v += sin(2 * .pi * ph * Double(h)) * 0.2 * exp(-g * g) }
+            buzz.append(Float(v))
+        }
+        let q = setup(buzz)
+        func center(_ x: [Float]) -> Double {
+            var a = 0.0, b = 0.0
+            for f in stride(from: 300.0, to: 3000, by: 25) { let v = pow(level(x[20000..<40000], f), 2); a += v * f; b += v }
+            return a / b
+        }
+        let keep = try await render(q, [item(0, 1.2) { $0.pitch = 7; $0.keepFormant = true }]), move = try await render(q, [item(0, 1.2) { $0.pitch = 7 }])
+        print("FORMANT keep", center(keep.l), "move", center(move.l))
+        XCTAssertEqual(center(keep.l), 1000, accuracy: 170); XCTAssertEqual(center(move.l), 1498, accuracy: 80)
+        let z = setup(tone(2) { _ in 220 }), d = Date(); _ = try await render(z, [item(0, 1.9) { $0.pitch = 3 }]); print("PERF music 1.9s", Date().timeIntervalSince(d))
     }
     func testSplitTrim() async throws {
         let p = setup((0..<96000).map { Float(sin(Double($0) * 0.01)) * 0.5 })
