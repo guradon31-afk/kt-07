@@ -13,6 +13,8 @@ targets:
       - path: Stretch
         excludes: ["third/**"]
       - Net
+    dependencies:
+      - sdk: Accelerate.framework
     scheme: {}
     info:
       path: App/Info.plist
