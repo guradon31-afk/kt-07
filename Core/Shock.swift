@@ -25,9 +25,7 @@ private final class Maximizer {
         [Band(threshold: -30, ratio: 12, makeup: 20, attack: 3, release: 90), Band(threshold: -30, ratio: 12, makeup: 20, attack: 2, release: 70), Band(threshold: -36, ratio: 12, makeup: 23, attack: 0.8, release: 50)],
     ]
     private static let every = 16               // 音量の計算は16サンプルごと
-    // 帯域分け用の係数（b0 b1 b2 a1 a2）
-    private let coef = UnsafeMutablePointer<Double>.allocate(capacity: 5 * 6)
-    private let state = UnsafeMutablePointer<Double>.allocate(capacity: 2 * 2 * 10)     // 左右 × 10段 × 2
+    private let bands = Bands(190, 3200)
     private let env = UnsafeMutablePointer<Double>.allocate(capacity: 3)
     private let gain = UnsafeMutablePointer<Double>.allocate(capacity: 3)
     private let step = UnsafeMutablePointer<Double>.allocate(capacity: 3)
@@ -35,42 +33,25 @@ private final class Maximizer {
     private var tick = 0
 
     init() {
-        func low(_ f: Double, _ at: Int, high: Bool, all: Bool = false) {
-            let w = 2 * Double.pi * f / sampleRate, c = cos(w), al = sin(w) / (2 * 0.5.squareRoot()), a0 = 1 + al
-            let b: (Double, Double, Double) = all ? (1 - al, -2 * c, 1 + al) : high ? ((1 + c) / 2, -(1 + c), (1 + c) / 2) : ((1 - c) / 2, 1 - c, (1 - c) / 2)
-            for (k, v) in [b.0, b.1, b.2, -2 * c, 1 - al].enumerated() { coef[at * 5 + k] = v / a0 }
-        }
-        low(190, 0, high: false); low(190, 1, high: true); low(3200, 2, high: false); low(3200, 3, high: true); low(3200, 4, high: false, all: true)
-        for (k, bands) in Self.table.enumerated() { for (b, x) in bands.enumerated() {
+        for (k, row) in Self.table.enumerated() { for (b, x) in row.enumerated() {
             let p = rule + (k * 3 + b) * 5
             p[0] = x.threshold; p[1] = 1 / x.ratio - 1; p[2] = x.makeup
             p[3] = exp(-1 / (x.attack / 1000 * sampleRate)); p[4] = exp(-1 / (x.release / 1000 * sampleRate))
         } }
         reset()
     }
-    deinit { coef.deallocate(); state.deallocate(); env.deallocate(); gain.deallocate(); step.deallocate(); rule.deallocate() }
+    deinit { env.deallocate(); gain.deallocate(); step.deallocate(); rule.deallocate() }
     func reset() {
-        state.update(repeating: 0, count: 40); env.update(repeating: 0, count: 3)
+        bands.reset(); env.update(repeating: 0, count: 3)
         gain.update(repeating: 1, count: 3); step.update(repeating: 0, count: 3); tick = 0
-    }
-    @inline(__always) private func filter(_ x: Double, _ c: Int, _ s: Int) -> Double {
-        let k = coef + c * 5, z = state + s * 2, y = k[0] * x + z[0]
-        z[0] = k[1] * x - k[3] * y + z[1]; z[1] = k[2] * x - k[4] * y
-        return y
     }
     /// 上限の手前からなめらかに丸める
     @inline(__always) private func soft(_ x: Double) -> Double {
         let a = abs(x)
         return a <= 0.7 ? x : (x < 0 ? -1 : 1) * (0.7 + 0.28 * tanh((a - 0.7) / 0.28))
     }
-    @inline(__always) private func split(_ x: Double, _ s: Int) -> (Double, Double, Double) {
-        // 低音は、上の分割で生じる位相のずれに合わせておく
-        let low = filter(filter(filter(x, 0, s), 0, s + 1), 4, s + 2)
-        let rest = filter(filter(x, 1, s + 3), 1, s + 4)
-        return (low, filter(filter(rest, 2, s + 5), 2, s + 6), filter(filter(rest, 3, s + 7), 3, s + 8))
-    }
     @inline(__always) func process(_ l: inout Float, _ r: inout Float, kind: Int, wet: Double) {
-        let a = split(Double(l), 0), b = split(Double(r), 10)
+        let a = bands.split(Double(l), side: 0), b = bands.split(Double(r), side: 1)
         let p = rule + kind * 15
         @inline(__always) func follow(_ k: Int, _ x: Double) {
             let q = p + k * 5

@@ -74,10 +74,11 @@ extension Effects {
         for b in f { b.run(&l); if r != nil { b.run(&r!) } }
         if attack != 0 || sustain != 0 { shapeTransients(&l, &r) }
         if comp { compress(&l, &r) }
+        ott.apply(&l, &r)
+        if loudFirst { applyShock(&l, &r); peak.apply(&l, &r) }
         chorus.apply(&l, &r)
         reverb.apply(&l, &r)
-        applyShock(&l, &r)
-        peak.apply(&l, &r)
+        if !loudFirst { applyShock(&l, &r); peak.apply(&l, &r) }
     }
     private func compress(_ l: inout [Float], _ r: inout [Float]?) {
         let att = exp(-1 / (0.005 * sampleRate)), rel = exp(-1 / (0.1 * sampleRate))

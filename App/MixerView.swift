@@ -19,6 +19,7 @@ struct MixerView: View {
         }
         .sheet(isPresented: $masterFX) {
             Form {
+                OTTSection(o: Binding(get: { editor.project.ott }, set: { v in editor.edit { $0.ott = v } }))
                 ShockSection(shock: Binding(get: { editor.project.shock }, set: { v in editor.edit { $0.shock = v } }))
                 PeakSection(peak: Binding(get: { editor.project.peak }, set: { v in editor.edit { $0.peak = v } }))
             }
@@ -30,7 +31,7 @@ struct MixerView: View {
         VStack(spacing: 4) {
             Fader(value: Binding(get: { editor.project.master }, set: { v in editor.edit { $0.master = v } }),
                   level: { editor.player.masterMeter }, active: editor.playing)
-            TrackFlag(text: "FX", label: "マスターのエフェクト", on: !editor.project.shock.isOff || editor.project.peak.on, color: .green, width: 52, height: 24) { masterFX = true }
+            TrackFlag(text: "FX", label: "マスターのエフェクト", on: !editor.project.shock.isOff || editor.project.peak.on || editor.project.ott.on, color: .green, width: 52, height: 24) { masterFX = true }
             Text("マスター").font(.caption2.bold())
         }
         .frame(width: 70).padding(5).background(Color(white: 0.24), in: .rect(cornerRadius: 6))
@@ -191,6 +192,32 @@ struct ShockSection: View {
     }
 }
 
+struct OTTSection: View {
+    @Binding var o: OTT
+    var body: some View {
+        Section {
+            Toggle("使う", isOn: $o.on)
+            if o.on {
+                Knob(title: "Depth 混ぜ具合（%）", value: $o.depth, range: 0...100, format: "%.0f")
+                HStack {
+                    ForEach([10.0, 20, 30, 50, 100], id: \.self) { v in Button(String(format: "%.0f", v)) { o.depth = v }.buttonStyle(.bordered) }
+                }
+                Knob(title: "Time 反応の遅さ（%）", value: $o.time, range: 10...1000, format: "%.0f")
+                Knob(title: "In Gain（dB）", value: $o.input, range: -24...24)
+                Knob(title: "Out Gain（dB）", value: $o.output, range: -24...24)
+                DisclosureGroup("帯域と強さ") {
+                    Knob(title: "H 高音（dB）", value: $o.high, range: -24...12)
+                    Knob(title: "M 中音（dB）", value: $o.mid, range: -24...12)
+                    Knob(title: "L 低音（dB）", value: $o.low, range: -24...12)
+                    Knob(title: "Upwd 持ち上げ（%）", value: $o.up, range: 0...100, format: "%.0f")
+                    Knob(title: "Dnwd つぶし（%）", value: $o.down, range: 0...100, format: "%.0f")
+                }
+                Button("OTTを初期値に戻す") { o = OTT(on: true) }
+            }
+        } header: { Text("OTT") } footer: { Text("声には10〜30%から。上げすぎると耳に痛い音になります") }
+    }
+}
+
 struct PeakSection: View {
     @Binding var peak: Peak
     var body: some View {
@@ -275,6 +302,7 @@ struct EffectsSheet: View {
                 }
                 Knob(title: "余韻（%）", value: editor.bind(id, \.fx.sustain, 0), range: -100...100, format: "%+.0f")
             } header: { Text("アタック") } footer: { Text("右へ回すほど、音の出だしだけが強くなります。マイナスにすると柔らかくなります") }
+            OTTSection(o: editor.bind(id, \.fx.ott, OTT()))
             ShockSection(shock: editor.bind(id, \.fx.shock, Shock()))
             Section("コンプレッサー") {
                 Toggle("使う", isOn: editor.bind(id, \.fx.comp, false))
@@ -285,6 +313,9 @@ struct EffectsSheet: View {
             ChorusSection(c: editor.bind(id, \.fx.chorus, Chorus()))
             ReverbSection(r: editor.bind(id, \.fx.reverb, Reverb()))
             PeakSection(peak: editor.bind(id, \.fx.peak, Peak()))
+            Section {
+                Toggle("音圧アップとリミッターを先にかける", isOn: editor.bind(id, \.fx.loudFirst, false))
+            } header: { Text("順番") } footer: { Text("オンにすると、音圧を上げてからコーラスとリバーブをかけます。響きがつぶれず自然に残ります") }
             Button("全部元に戻す") { editor.editTrack(id) { $0.fx = Effects() } }
         }
     }

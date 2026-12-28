@@ -340,7 +340,7 @@ final class Editor {
     private func refresh() {
         scanPeaks()
         updateLoop()
-        player.setGains(project.gains(), master: project.masterGain, shock: project.shock, peak: project.peak)
+        player.setGains(project.gains(), master: project.masterGain, ott: project.ott, shock: project.shock, peak: project.peak)
         job?.cancel()
         let p = project, old = cache
         job = Task {
@@ -355,7 +355,7 @@ final class Editor {
                 let ids = p.tracks.map(\.id)
                 // 音量などだけの変更では再生を途切れさせない
                 if next.changed || ids != loaded { player.load(p.tracks.map { next.stems[$0.id]?.stem ?? Bank(Stem()) }); loaded = ids; player.prefetch() }
-                player.setGains(project.gains(), master: project.masterGain, shock: project.shock, peak: project.peak)
+                player.setGains(project.gains(), master: project.masterGain, ott: project.ott, shock: project.shock, peak: project.peak)
             } catch is CancellationError { return } catch { message = error.localizedDescription }
             busy = false
         }
@@ -400,7 +400,7 @@ final class Editor {
                 let safe = p.name.replacingOccurrences(of: "/", with: "-")
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent((safe.isEmpty ? "mix" : safe) + ".wav")
                 let out = try WavWriter(url, frames: frames)
-                try mixdown(banks, gains, master: p.masterGain, shock: p.shock, peak: p.peak) { l, r, n in try Task.checkCancellation(); try out.add(l, r, n) }
+                try mixdown(banks, gains, master: p.masterGain, ott: p.ott, shock: p.shock, peak: p.peak) { l, r, n in try Task.checkCancellation(); try out.add(l, r, n) }
                 try out.close()
                 return url
             }

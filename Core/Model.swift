@@ -54,6 +54,8 @@ struct Effects: Codable, Equatable {
     var midFreq = 1500.0
     var attack = 0.0            // 出だしの強さ（-100〜100%）
     var sustain = 0.0           // 余韻の強さ（-100〜100%）
+    var ott = OTT()
+    var loudFirst = false       // 音圧アップとリミッターを、コーラス・リバーブより先にかける
     var shock = Shock()
     var chorus = Chorus()
     var reverb = Reverb()
@@ -102,6 +104,7 @@ struct Project: Codable, Equatable, Identifiable {
     var clips: [Clip] = []
     var tracks: [Track] = []
     var master = 0.0
+    var ott = OTT()             // マスターのOTT
     var shock = Shock()         // マスターの音圧アップ
     var peak = Peak()           // マスターのリミッター
     var overlap = Overlap.crossfade
