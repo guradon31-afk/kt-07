@@ -1,11 +1,17 @@
 name: send
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        type: choice
+        default: macos-15-intel
+        options: [macos-15-intel, macos-latest, macos-26]
 permissions:
   contents: read
 concurrency: send
 jobs:
   run:
-    runs-on: macos-latest
+    runs-on: ${{ inputs.os }}
     timeout-minutes: 40
     env:
       TEAM_ID: ${{ secrets.TEAM_ID }}
@@ -25,6 +31,11 @@ jobs:
           [ $bad = 0 ] || exit 1
           printf '%s\n' "$KEY_P8" > "$RUNNER_TEMP/key.p8"
           openssl pkey -in "$RUNNER_TEMP/key.p8" -noout || { echo "::error::KEY_P8 is not a valid key (paste the whole file)"; exit 1; }
+      - name: xcode
+        run: |
+          X=$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$X"
+          xcodebuild -version && xcodebuild -showsdks | grep -i iphoneos
       - run: swift test -c release -Xswiftc -enable-testing
       - run: brew install xcodegen && xcodegen generate
       - name: archive
