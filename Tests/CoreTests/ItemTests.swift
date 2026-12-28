@@ -257,6 +257,17 @@ final class ItemTests: XCTestCase {
         }
         let edge = p.restored(item(0.2, 0.5) { $0.offset = 0.5 }); XCTAssertEqual(edge.beat, 0); XCTAssertEqual(edge.take.offset, 0.3, accuracy: 1e-9)
     }
+    func testSlip() async throws {
+        let p = setup((0..<96000).map { Float($0) / 96000 })
+        for rev in [false, true] {
+            let i = item(1, 0.5) { $0.offset = 0.2; $0.reverse = rev }, s = p.slipped(i, by: 0.3)
+            XCTAssertEqual(s.beat, 1); XCTAssertEqual(s.length, 0.5); XCTAssertEqual(s.take.offset, 0.5, accuracy: 1e-9)
+            let a = try await render(p, [i]), b = try await render(p, [s])
+            XCTAssertEqual(b.l[50000], a.l[50000 + 14400], accuracy: 1e-4)     // 0.3秒先の音が鳴る
+        }
+        XCTAssertEqual(p.slipped(item(0, 1), by: -1).take.offset, 0); XCTAssertEqual(p.slipped(item(0, 1), by: 9).take.offset, 1.99, accuracy: 1e-9)
+        XCTAssertEqual(p.slipped(item(0, 1) { $0.offset = -0.5 }, by: -1).take.offset, -0.5)
+    }
     func testCleanName() {
         XCTAssertEqual(cleanName("C995C11F-4242-432F-8E4E-A344FF96A5B8-19.mov"), "19.mov")
         XCTAssertEqual(cleanName("声-1"), "声-1"); XCTAssertEqual(cleanName("C995C11F-4242-432F-8E4E-A344FF96A5B8"), "C995C11F-4242-432F-8E4E-A344FF96A5B8")

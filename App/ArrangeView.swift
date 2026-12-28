@@ -2,13 +2,14 @@ import SwiftUI
 
 struct ArrangeView: View {
     let editor: Editor
-    private enum Grab { case none, scroll, move, left, right, fadeIn, fadeOut, box, range }
+    private enum Mode: Hashable { case trim, stretch, slip }
+    private enum Grab { case none, slip, scroll, move, left, right, fadeIn, fadeOut, box, range }
     private struct Sheet: Identifiable { let id = UUID(); let ids: Set<UUID> }
     @AppStorage("dock") private var dock = true
     @AppStorage("wideHead") private var wide = true
     @AppStorage("dockHeight") private var dockHeight = 215.0
     @State private var boxMode = false
-    @State private var stretching = false    // 端のドラッグで伸縮する
+    @State private var mode = Mode.trim      // 選択中の音声をドラッグしたときの動き
     @State private var snap = 0.25
     @State private var left = 0.0
     @State private var top = 0.0             // 縦の位置（pt）
@@ -34,6 +35,7 @@ struct ArrangeView: View {
     private let ruler = 30.0, rowH = 78.0
     private var head: Double { wide ? 128 : 40 }
 
+    private var stretching: Bool { mode == .stretch }
     private var tracks: [Track] { editor.project.tracks }
     private var maxTop: Double { max(0, Double(tracks.count) * rowH + ruler - height + 40) }
 
@@ -181,9 +183,33 @@ struct ArrangeView: View {
     private var shape: some View {
         let items = editor.pickedItems, one = items.count == 1 ? items.first : nil
         return HStack(spacing: 5) {
-            Picker("端のドラッグ", selection: $stretching) { Text("端:範囲").tag(false); Text("端:伸縮").tag(true) }
-                .pickerStyle(.segmented).frame(width: 124)
+            Picker("ドラッグの動き", selection: $mode) { Text("範囲").tag(Mode.trim); Text("伸縮").tag(Mode.stretch); Text("中身").tag(Mode.slip) }
+                .pickerStyle(.segmented).frame(width: 138)
             Spacer(minLength: 0)
+            if mode == .slip { slipBar(items) } else { pitchBar(items, one) }
+        }.padding(.horizontal, 6)
+    }
+    /// 鳴り始めの位置（素材の先頭から何ミリ秒か）
+    @ViewBuilder private func slipBar(_ items: [Item]) -> some View {
+        let first = items.first?.take.offset ?? 0, same = items.allSatisfy { abs($0.take.offset - first) < 0.0005 }
+        slip("-10", -0.01); slip("-1", -0.001)
+        Menu {
+            Button("全部を素材の先頭から鳴らす") { editor.alignPicked(0) }
+            Button("全部を先頭のアイテムと同じ位置にそろえる") { editor.alignPicked(first) }
+            Button("100ms後ろへ") { editor.slipPicked(0.1) }
+            Button("100ms前へ") { editor.slipPicked(-0.1) }
+        } label: {
+            Text(same ? String(format: "%.0fms", first * 1000) : "ばらばら")
+                .font(.caption.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6).frame(width: 58, height: 30)
+        }
+        slip("+1", 0.001); slip("+10", 0.01)
+    }
+    private func slip(_ s: String, _ d: Double) -> some View {
+        Button { editor.slipPicked(d) } label: {
+            Text(s).font(.caption.bold()).monospacedDigit().frame(width: 34, height: 30).background(Color(white: 0.25), in: .rect(cornerRadius: 5))
+        }.buttonStyle(.plain).accessibilityLabel("鳴り始めを\(s)ミリ秒")
+    }
+    @ViewBuilder private func pitchBar(_ items: [Item], _ one: Item?) -> some View {
             step("-12", -12); step("-1", -1)
             Menu {
                 Button("+0.1半音") { editor.pitchPicked(0.1) }
@@ -206,7 +232,6 @@ struct ArrangeView: View {
                 Button("元のファイル全体に戻す") { editor.restorePicked(wholeFile: true) }
                 Button("伸縮を戻す（等速）") { editor.resetSpeedPicked() }
             } label: { Label("復元", systemImage: "arrow.left.and.right").labelStyle(.titleOnly).font(.caption.bold()).frame(width: 44, height: 30) }
-        }.padding(.horizontal, 6)
     }
     private func step(_ s: String, _ d: Double) -> some View {
         Button { editor.pitchPicked(d) } label: {
@@ -223,7 +248,7 @@ struct ArrangeView: View {
     }
     private var hint: String {
         if boxMode { return "囲んで選択、タップで追加・解除。右上の点線で元に戻る" }
-        if !editor.picked.isEmpty { return "\(editor.picked.count)個選択中：そのままドラッグで移動、両端で\(stretching ? "伸縮" : "範囲")、上の角でフェード" }
+        if !editor.picked.isEmpty { return "\(editor.picked.count)個選択中：" + (mode == .slip ? "ドラッグで、位置はそのまま中の音だけをずらす" : "そのままドラッグで移動、両端で\(stretching ? "伸縮" : "範囲")、上の角でフェード") }
         return "音声をタップして選ぶとドラッグで動かせます。目盛りをなぞると範囲指定"
     }
 
@@ -309,6 +334,7 @@ struct ArrangeView: View {
         editor.selected = tracks[row].id
         if i.lock { return }
         target = i.id; grab = .move
+        if mode == .slip { grab = .slip; return }
         let r = rect(i, row), px = Double(p.x), l = Double(r.minX), w = Double(r.width)
         if w < 40 { return }                // 細いものは移動を優先
         if Double(p.y) < Double(r.minY) + 24 {
@@ -336,6 +362,10 @@ struct ArrangeView: View {
             let want = Int((dy / rowH).rounded())
             let rows = tracks.indices.filter { r in tracks[r].items.contains { out[$0.id] != nil } }
             rowShift = rows.allSatisfy { tracks.indices.contains($0 + want) && tracks[$0 + want].mode == .items } ? want : 0
+        case .slip:
+            // 指と一緒に波形が動く。どの音も素材の中で同じ秒数だけずれる
+            let sec = dx / max(1, main.length * beatW) * (p.seconds(main.beat + main.length) - p.seconds(main.beat))
+            for i in all { out[i.id] = p.slipped(i, by: -sec * main.take.speed) }
         case .left:
             let to = snapped(main.beat + d) - main.beat
             for i in all {

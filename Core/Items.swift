@@ -255,6 +255,16 @@ extension Project {
         return (min(a, i.beat), max(b, end))
     }
 
+    /// 位置と長さはそのままで、鳴り始める場所を素材の中でずらす（秒、正で後ろへ）
+    func slipped(_ i: Item, by d: Double) -> Item {
+        guard let g = region(i.take) else { return i }
+        var n = i
+        let o = i.take.offset + d
+        // 素材の外へは出さない。すでに外にあるときは、さらに離れる向きにだけ止める
+        n.take.offset = i.loop ? o : max(min(0, i.take.offset), min(max(g.length - 0.01, i.take.offset), o))
+        return n
+    }
+
     /// 端を動かして中身ごと伸縮する。音程は変えない
     func stretched(_ i: Item, start: Double? = nil, end: Double? = nil) -> Item {
         let s0 = i.beat, e0 = i.beat + i.length

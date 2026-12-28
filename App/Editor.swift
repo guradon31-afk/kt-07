@@ -172,6 +172,10 @@ final class Editor {
     }
     /// 選択中のピッチを同じだけ上下する（互いの音程差は保つ）
     func pitchPicked(_ d: Double) { editItems(picked) { if !$0.lock { $0.take.pitch = max(-60, min(60, $0.take.pitch + d)) } } }
+    /// 選択中の音の鳴り始めを、素材の中で同じだけずらす
+    func slipPicked(_ sec: Double) { let p = project; editItems(picked) { if !$0.lock { $0 = p.slipped($0, by: sec) } } }
+    /// 選択中の音を全部、素材の同じ位置から鳴らす
+    func alignPicked(_ offset: Double) { editItems(picked) { if !$0.lock { $0.take.offset = offset } } }
     func restorePicked(wholeFile: Bool) {
         let p = project
         editItems(picked) { if !$0.lock { $0 = p.restored($0, wholeFile: wholeFile) } }
