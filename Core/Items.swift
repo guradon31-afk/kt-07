@@ -201,6 +201,47 @@ extension Project {
         return (l, r)
     }
 
+    /// 中身を失わずに端を広げられる限界（拍）。空・ループのものは制限なし
+    func limits(_ i: Item) -> (start: Double, end: Double) {
+        guard !i.loop, let g = region(i.take), i.take.speed > 0 else { return (0, .infinity) }
+        let s = seconds(i.beat), end = i.beat + i.length
+        let a = beat(max(0, s - max(0, i.take.offset) / i.take.speed))
+        let b = beat(s + max(0, g.length - i.take.offset) / i.take.speed)
+        return (min(a, i.beat), max(b, end))
+    }
+
+    /// 端を動かして中身ごと伸縮する。音程は変えない
+    func stretched(_ i: Item, start: Double? = nil, end: Double? = nil) -> Item {
+        let s0 = i.beat, e0 = i.beat + i.length
+        let s = max(0, min(start ?? s0, e0 - 0.01)), e = max(end ?? e0, s + 0.01)
+        let old = seconds(e0) - seconds(s0), new = seconds(e) - seconds(s)
+        guard old > 0, new > 0 else { return i }
+        let k = old / new
+        guard i.takes.allSatisfy({ (0.05...20).contains($0.rate * k) }) else { return i }
+        var n = i
+        n.beat = s; n.length = e - s; n.snapOffset /= k
+        for t in n.takes.indices { n.takes[t].rate *= k }
+        return n
+    }
+
+    /// 削った範囲を元に戻す。鳴っている部分の位置は動かさない
+    func restored(_ i: Item, wholeFile: Bool = false) -> Item {
+        var n = i
+        if wholeFile, let g = region(i.take), let m = media.first(where: { $0.id == g.media }) {
+            // 素材の切り出し範囲も外して、元ファイル全体を使う
+            let before = i.take.reverse ? m.duration - g.start - g.length : g.start
+            n.take.offset += before
+            n.take.clip = nil; n.take.media = m.id; n.take.section = false
+        }
+        guard let g = region(n.take), n.take.speed > 0 else { return i }
+        let sp = n.take.speed, s = seconds(n.beat) - n.take.offset / sp
+        // 曲の先頭より前へはみ出す分は、入らないので削ったままにする
+        let start = max(0, s)
+        n.take.offset = (start - s) * sp
+        n.beat = beat(start); n.length = beat(s + g.length / sp) - n.beat
+        return n.length > 0 ? n : i
+    }
+
     /// アイテムのfrom〜to拍で鳴っている部分が、元ファイルの何秒から何秒か
     func sourceRange(_ i: Item, _ from: Double, _ to: Double) -> (media: UUID, start: Double, end: Double)? {
         guard let g = region(i.take) else { return nil }

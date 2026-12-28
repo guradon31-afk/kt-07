@@ -8,6 +8,7 @@ struct ArrangeView: View {
     @AppStorage("wideHead") private var wide = true
     @AppStorage("dockHeight") private var dockHeight = 215.0
     @State private var boxMode = false
+    @State private var stretching = false    // 端のドラッグで伸縮する
     @State private var snap = 0.25
     @State private var left = 0.0
     @State private var top = 0.0             // 縦の位置（pt）
@@ -161,7 +162,8 @@ struct ArrangeView: View {
     // MARK: 下の操作
 
     private var controls: some View {
-        VStack(spacing: 2) {
+        VStack(spacing: 4) {
+            if !editor.picked.isEmpty { shape }
             HStack(spacing: 0) {
                 act("設定", "slider.horizontal.3", !editor.picked.isEmpty) { sheet = Sheet(ids: editor.picked) }
                 act("分割", "scissors") { editor.splitPicked() }
@@ -175,6 +177,36 @@ struct ArrangeView: View {
         }
         .padding(.vertical, 4).padding(.horizontal, 4)
     }
+    /// 選択中の音声のピッチ・伸縮・範囲
+    private var shape: some View {
+        let items = editor.pickedItems, one = items.count == 1 ? items.first : nil
+        return HStack(spacing: 5) {
+            Picker("端のドラッグ", selection: $stretching) { Text("端:範囲").tag(false); Text("端:伸縮").tag(true) }
+                .pickerStyle(.segmented).frame(width: 124)
+            Spacer(minLength: 0)
+            step("-12", -12); step("-1", -1)
+            Menu {
+                Button("+0.1半音") { editor.pitchPicked(0.1) }
+                Button("-0.1半音") { editor.pitchPicked(-0.1) }
+                if let one { Button("0に戻す") { editor.pitchPicked(-one.take.pitch) } }
+            } label: {
+                Text(one.map { String(format: "%+g", ($0.take.pitch * 100).rounded() / 100) } ?? "音程")
+                    .font(.caption.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.6).frame(width: 40, height: 30)
+            }
+            step("+1", 1); step("+12", 12)
+            Spacer(minLength: 0)
+            Menu {
+                Button("削った範囲を戻す") { editor.restorePicked(wholeFile: false) }
+                Button("元のファイル全体に戻す") { editor.restorePicked(wholeFile: true) }
+                Button("伸縮を戻す（等速）") { editor.resetSpeedPicked() }
+            } label: { Label("復元", systemImage: "arrow.left.and.right").labelStyle(.titleOnly).font(.caption.bold()).frame(width: 44, height: 30) }
+        }.padding(.horizontal, 6)
+    }
+    private func step(_ s: String, _ d: Double) -> some View {
+        Button { editor.pitchPicked(d) } label: {
+            Text(s).font(.caption.bold()).monospacedDigit().frame(width: 36, height: 30).background(Color(white: 0.25), in: .rect(cornerRadius: 5))
+        }.buttonStyle(.plain).accessibilityLabel("ピッチ\(s)半音")
+    }
     private func act(_ title: String, _ icon: String, _ on: Bool = true, _ run: @escaping () -> Void) -> some View {
         Button(action: run) {
             VStack(spacing: 3) {
@@ -185,7 +217,7 @@ struct ArrangeView: View {
     }
     private var hint: String {
         if boxMode { return "囲んで選択、タップで追加・解除。右上の点線で元に戻る" }
-        if !editor.picked.isEmpty { return "\(editor.picked.count)個選択中：そのままドラッグで移動、両端で長さ、上の角でフェード" }
+        if !editor.picked.isEmpty { return "\(editor.picked.count)個選択中：そのままドラッグで移動、両端で\(stretching ? "伸縮" : "範囲")、上の角でフェード" }
         return "音声をタップして選ぶとドラッグで動かせます。目盛りをなぞると範囲指定"
     }
 
@@ -300,10 +332,15 @@ struct ArrangeView: View {
             rowShift = rows.allSatisfy { tracks.indices.contains($0 + want) && tracks[$0 + want].mode == .items } ? want : 0
         case .left:
             let to = snapped(main.beat + d) - main.beat
-            for i in all { out[i.id] = p.trimmedStart(i, to: i.beat + to) }
+            for i in all {
+                out[i.id] = stretching ? p.stretched(i, start: i.beat + to) : p.trimmedStart(i, to: max(p.limits(i).start, i.beat + to))
+            }
         case .right:
             let to = snapped(main.beat + main.length + d) - main.beat - main.length
-            for var i in all { i.length = max(0.01, i.length + to); out[i.id] = i }
+            for var i in all {
+                if stretching { out[i.id] = p.stretched(i, end: i.beat + i.length + to); continue }
+                i.length = max(0.01, min(p.limits(i).end - i.beat, i.length + to)); out[i.id] = i
+            }
         case .fadeIn, .fadeOut:
             for var i in all {
                 let len = p.seconds(i.beat + i.length) - p.seconds(i.beat)
@@ -414,6 +451,19 @@ struct ArrangeView: View {
         let r = CGRect(x: x(i.beat), y: y(row) + 2, width: max(2, (end - i.beat) * beatW), height: rowH - 4)
         ctx.fill(Path(r), with: .color(i.mute ? Color(white: 0.3) : i.isEmpty ? Color(white: 0.38) : Color(red: 0.55, green: 0.62, blue: 0.6)))
         let pxs = Double(r.width) / p.length          // 1秒あたりの幅
+        if on, !stretching, !i.isEmpty, !i.loop {
+            // 削って隠れている部分を薄く見せる
+            let full = editor.project.restored(i), a = editor.project.seconds(full.beat)
+            let len = editor.project.seconds(full.beat + full.length) - a
+            let q = CGRect(x: x(full.beat), y: Double(r.minY), width: full.length * beatW, height: Double(r.height))
+            if len > p.length + 0.01, q.width > r.width + 2 {
+                var ghost = ctx
+                ghost.opacity = 0.3
+                ghost.clip(to: Path(r), options: .inverse)
+                ghost.fill(Path(q), with: .color(Color(red: 0.55, green: 0.62, blue: 0.6)))
+                wave(ghost, Placed(item: full, start: a, length: len, fadeIn: Fade(length: 0), fadeOut: Fade(length: 0)), q, Double(q.width) / len, w)
+            }
+        }
         if !i.isEmpty { wave(ctx, p, r, pxs, w) }
         for (f, rising) in [(p.fadeIn, true), (p.fadeOut, false)] where f.length * pxs > 1.5 {
             let fw = f.length * pxs
@@ -426,7 +476,8 @@ struct ArrangeView: View {
             var inner = ctx
             inner.clip(to: Path(r))
             let pitch = i.take.pitch == 0 ? "" : String(format: " %+g", i.take.pitch)
-            let name = (i.lock ? "🔒" : "") + (i.isEmpty ? "空" : i.take.name) + pitch
+            let rate = abs(i.take.rate - 1) < 0.0005 ? "" : String(format: " ×%.2f", i.take.rate)
+            let name = (i.lock ? "🔒" : "") + (i.isEmpty ? "空" : i.take.name) + pitch + rate
             inner.draw(Text(name).font(.system(size: 10)).foregroundStyle(.white), at: CGPoint(x: max(Double(r.minX), head) + 4, y: Double(r.minY) + 8), anchor: .leading)
         }
     }

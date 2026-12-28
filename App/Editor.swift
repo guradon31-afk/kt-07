@@ -123,6 +123,21 @@ final class Editor {
         edit { p in for t in p.tracks.indices { p.tracks[t].items.removeAll { picked.contains($0.id) && !$0.lock } } }
         picked = []
     }
+    /// 選択中のピッチを同じだけ上下する（互いの音程差は保つ）
+    func pitchPicked(_ d: Double) { editItems(picked) { if !$0.lock { $0.take.pitch = max(-60, min(60, $0.take.pitch + d)) } } }
+    func restorePicked(wholeFile: Bool) {
+        let p = project
+        editItems(picked) { if !$0.lock { $0 = p.restored($0, wholeFile: wholeFile) } }
+    }
+    func resetSpeedPicked() {
+        let p = project
+        editItems(picked) { i in
+            guard !i.lock, i.take.rate != 1 else { return }
+            let sec = (p.seconds(i.beat + i.length) - p.seconds(i.beat)) * i.take.rate
+            i.length = p.beat(p.seconds(i.beat) + sec) - i.beat
+            i.take.rate = 1
+        }
+    }
     /// 選択範囲の長さだけ後ろにずらして複製する
     func duplicatePicked() {
         let src = pickedItems

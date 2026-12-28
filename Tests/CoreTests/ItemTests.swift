@@ -108,6 +108,32 @@ final class ItemTests: XCTestCase {
         XCTAssertEqual(p.sourceRange(item(1, 1), 0, 9)!.end, 1, accuracy: 1e-9)
         XCTAssertEqual(p.pieces(item(0, 4), at: [3, 1, 9]).map(\.length), [1, 2, 1])
     }
+    func testStretchRestore() async throws {
+        var p = setup(tone(2) { _ in 220 })
+        let i = item(1, 1) { $0.offset = 0.5 }
+        let l = p.limits(i); XCTAssertEqual(l.start, 0.5, accuracy: 1e-9); XCTAssertEqual(l.end, 2.5, accuracy: 1e-9)
+        let w = p.stretched(i, end: 3)
+        XCTAssertEqual(w.length, 2); XCTAssertEqual(w.take.rate, 0.5)
+        let s = try await render(p, [w]), c = cents(Array(s.l[50000..<140000]), 57).sorted()
+        XCTAssertEqual(c[c.count / 2], 0, accuracy: 10)                 // 伸ばしても音程は同じ
+        let h = p.stretched(i, start: 1.5); XCTAssertEqual(h.beat, 1.5); XCTAssertEqual(h.take.rate, 2); XCTAssertEqual(h.beat + h.length, 2)
+        XCTAssertEqual(p.sourceRange(w, 0, 99)!.start, 0.5, accuracy: 1e-9); XCTAssertEqual(p.sourceRange(w, 0, 99)!.end, 1.5, accuracy: 1e-9)
+        for rev in [false, true] {
+            var j = i; j.take.reverse = rev
+            let r = p.restored(j); XCTAssertEqual(r.beat, 0.5, accuracy: 1e-9); XCTAssertEqual(r.length, 2, accuracy: 1e-9); XCTAssertEqual(r.take.offset, 0, accuracy: 1e-9)
+            let a = try await render(p, [j]), b = try await render(p, [r])
+            XCTAssertEqual(a.l[70000], b.l[70000], accuracy: 1e-4)      // 鳴っていた所は同じ音のまま
+            // 切り出した素材から、元ファイル全体へ
+            let k = Clip(name: "c", media: media.id, start: 0.4, vowel: 0.4, end: 1.2); p.clips = [k]
+            var q = item(3, 0.3); q.take.media = nil; q.take.clip = k.id; q.take.offset = 0.1; q.take.reverse = rev
+            let f = p.restored(q, wholeFile: true)
+            XCTAssertEqual(f.length, 2, accuracy: 1e-9); XCTAssertNil(f.take.clip)
+            let x = try await render(p, [q]), y = try await render(p, [f])
+            XCTAssertEqual(x.l[150000], y.l[150000], accuracy: 1e-3)
+            XCTAssertEqual(p.restored(q).length, 0.8, accuracy: 1e-9)
+        }
+        let edge = p.restored(item(0.2, 0.5) { $0.offset = 0.5 }); XCTAssertEqual(edge.beat, 0); XCTAssertEqual(edge.take.offset, 0.3, accuracy: 1e-9)
+    }
     func testCleanName() {
         XCTAssertEqual(cleanName("C995C11F-4242-432F-8E4E-A344FF96A5B8-19.mov"), "19.mov")
         XCTAssertEqual(cleanName("声-1"), "声-1"); XCTAssertEqual(cleanName("C995C11F-4242-432F-8E4E-A344FF96A5B8"), "C995C11F-4242-432F-8E4E-A344FF96A5B8")
