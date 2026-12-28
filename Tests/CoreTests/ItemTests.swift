@@ -128,6 +128,59 @@ final class ItemTests: XCTestCase {
         let a = try await start(.speech), b = try await start(.voice)
         XCTAssertEqual(a, 0.2, accuracy: 0.04); XCTAssertEqual(b, 0.4, accuracy: 0.04)
     }
+    func testStretchLength() async throws {
+        let p = setup(tone(1) { _ in 220 })
+        for m in StretchMode.allCases { for rate in [0.25, 0.7, 1.6] { for pitch in [0.0, 5] {
+            let n = 0.95 / rate
+            let s = try await render(p, [item(0, n) { $0.stretch = m; $0.rate = rate; $0.pitch = pitch }])
+            XCTAssertEqual(s.l.count, Int(n * 48000), "\(m)")
+            XCTAssertLessThan(s.l.map { abs($0) }.max()!, 2.2, "\(m) \(rate)")
+            let part = s.l[(s.l.count / 4)..<(s.l.count * 3 / 4)]
+            let loud = (part.reduce(0) { $0 + Double($1 * $1) } / Double(part.count)).squareRoot()
+            XCTAssertEqual(loud, 0.26, accuracy: 0.09, "\(m) \(rate)")
+            if m != .smear && m != .grain {
+                let c = cents(s.l, 57 + pitch).sorted(); XCTAssertEqual(c[c.count / 2], 0, accuracy: 12, "\(m) \(rate) \(pitch)")
+            }
+        } } }
+    }
+    func testKeepAttack() async throws {
+        // 0.25秒ごとの打撃音
+        var x = [Float](repeating: 0, count: 48000)
+        for k in 0..<4 { for j in 0..<9000 { x[1000 + k * 12000 + j] += Float(sin(Double(j) * 0.05) * exp(-Double(j) / 1800)) * 0.7 } }
+        XCTAssertEqual(attacks(x).count, 4)
+        for (a, b) in zip(attacks(x), [1000, 13000, 25000, 37000]) { XCTAssertEqual(a, b, accuracy: 40) }
+        let p = setup(x)
+        func early(_ m: StretchMode) async throws -> Double {      // 出だしの直前ににじんだ音の割合
+            let s = try await render(p, [item(0, 1.9) { $0.stretch = m; $0.rate = 0.5 }])
+            var pre = 0.0, post = 0.0
+            for k in 1..<4 { let h = (m == .attack ? attacks(s.l)[k] : 2 * (1000 + k * 12000))
+                for j in 200..<1200 { pre += Double(s.l[h - j] * s.l[h - j]); post += Double(s.l[h + j] * s.l[h + j]) } }
+            return pre / post
+        }
+        let s = try await render(p, [item(0, 1.9) { $0.stretch = .attack; $0.rate = 0.5 }])
+        for (a, b) in zip(attacks(s.l), [2000, 26000, 50000, 74000]) { XCTAssertEqual(Double(a), Double(b), accuracy: 2500) }
+        let a = try await early(.attack), b = try await early(.smooth)
+        print("PREECHO attack", a, "smooth", b); XCTAssertLessThan(a, b * 0.5)
+    }
+    func testLoopStretch() async throws {
+        let x = tone(0.5) { 220 + $0 * 2 }, p = setup(x)
+        let s = try await render(p, [item(0, 2) { $0.stretch = .loop; $0.rate = 0.25 }])
+        for i in stride(from: 0, to: 4800, by: 97) { XCTAssertEqual(s.l[i], x[i], accuracy: 1e-5) }        // 出だしは元のまま
+        for i in stride(from: 100, to: 2400, by: 97) {    // 終わりも（端数の調整で3サンプルまでのずれは許す）
+            // ずれの途中の値も許すため、前後3サンプルの範囲に収まるかで見る
+            let near = x[(24000 - i - 3)...(24000 - i + 3)]
+            XCTAssertGreaterThan(s.l[96000 - i], near.min()! - 0.02); XCTAssertLessThan(s.l[96000 - i], near.max()! + 0.02)
+        }
+        var jump: Float = 0; for i in 1..<s.l.count { jump = max(jump, abs(s.l[i] - s.l[i - 1])) }
+        var was: Float = 0; for i in 1..<x.count { was = max(was, abs(x[i] - x[i - 1])) }
+        XCTAssertLessThan(jump, was * 1.5)                          // つなぎ目でプツッと鳴らない
+    }
+    func testFit() {
+        var p = setup([Float](repeating: 0, count: 48000)); let k = Clip(name: "c", media: media.id, start: 0, vowel: 0, end: 0.5); p.clips = [k]
+        var t = Track(name: "x"); t.notes = [Note(beat: 0, length: 2, pitch: 60), Note(beat: 2, length: 0.25, pitch: 60)]
+        let i = itemTracks(from: t, NoteSplit(clip: k.id, fit: true, stretch: .loop), in: p)[0].items
+        XCTAssertEqual(i[0].take.rate, 0.25); XCTAssertEqual(i[1].take.rate, 1); XCTAssertEqual(i[0].take.stretch, .loop)
+    }
     func testWindowAndFormant() async throws {
         let p = setup(tone(2) { _ in 220 })
         let s = try await render(p, [item(0, 1.5) { $0.method = .window; $0.pitch = 12; $0.window = 30 }])

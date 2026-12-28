@@ -247,7 +247,7 @@ final class Editor {
         }
     }
     func toItems(_ t: Track, _ o: NoteSplit) {
-        let new = itemTracks(from: t, o)
+        let new = itemTracks(from: t, o, in: project)
         edit { p in
             guard let i = p.tracks.firstIndex(where: { $0.id == t.id }) else { return }
             p.tracks[i].mute = true                 // 元のMIDIは残して消音する

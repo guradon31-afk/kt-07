@@ -174,6 +174,10 @@ struct ItemSheet: View {
             NumberRow(title: "ソース内開始位置（秒）", value: bind(\.take.offset, i), step: 0.005)
             NumberRow(title: "再生速度", value: bind(\.take.rate, i), step: 0.05, range: 0.05...20, digits: 6)
             Toggle("再生速度を変えてもピッチを維持", isOn: bind(\.take.keepPitch, i))
+            if i.take.keepPitch, i.take.method != .tape {
+                Picker("引き伸ばしの方式", selection: bind(\.take.stretch, i)) { ForEach(StretchMode.allCases) { Text($0.label).tag($0) } }
+                Text(i.take.stretch.note).font(.caption).foregroundStyle(.secondary)
+            }
             Knob(title: "音量（dB）", value: bind(\.take.volume, i), range: -48...24)
             Knob(title: "パン", value: bind(\.take.pan, i), range: -1...1, format: "%.2f")
             HStack {
@@ -198,7 +202,7 @@ struct ItemSheet: View {
                 Toggle("音程の揺れを平らにする", isOn: bind(\.take.flatten, i))
             }
             if i.take.method == .music { Toggle("声質を保つ", isOn: bind(\.take.keepFormant, i)) }
-            if i.take.method == .window {
+            if i.take.method == .window || i.take.stretch == .grain {
                 NumberRow(title: "窓の長さ（ms）", value: bind(\.take.window, i), step: 5, range: 3...300, digits: 1)
                 NumberRow(title: "つなぎの長さ（ms）", value: bind(\.take.windowFade, i), step: 1, range: 1...150, digits: 1)
             }
@@ -280,7 +284,10 @@ struct ConvertSheet: View {
                         if o.method.solo { Toggle("音程の揺れを平らにする", isOn: $o.flatten) }
                     }
                     Toggle("音の強さを音量に使う", isOn: $o.velocity)
-                    Toggle("短い素材をループする", isOn: $o.loop)
+                    Toggle("短い素材を音符の長さまで伸ばす", isOn: $o.fit)
+                    if o.fit {
+                        Picker("引き伸ばしの方式", selection: $o.stretch) { ForEach(StretchMode.allCases) { Text($0.label).tag($0) } }
+                    } else { Toggle("短い素材をループする", isOn: $o.loop) }
                 } footer: { if !o.drum { Text("素材を選ぶと、検出済みの元の音程が自動で入ります") } }
                 Section("フェード") {
                     FadeEditor(title: "フェードイン", rising: true, fade: $o.fadeIn)
@@ -292,8 +299,9 @@ struct ConvertSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("変換") { editor.toItems(track, o); dismiss(); done() } }
             }
-            .onAppear { o.clip = track.clip; o.drum = track.mode == .oneShot; o.flatten = track.flatten; base(); count() }
+            .onAppear { o.clip = track.clip; o.drum = track.mode == .oneShot; o.flatten = track.flatten; o.fit = track.stretch && track.mode == .tune; base(); count() }
             .onChange(of: o.clip) { _, _ in base() }
+            .onChange(of: o.fit) { _, on in if on { o.loop = false } }
             .onChange(of: o.drum) { _, _ in count() }
         }
     }

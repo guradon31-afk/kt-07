@@ -101,6 +101,31 @@ enum Overlap: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum StretchMode: String, Codable, CaseIterable, Identifiable {
+    case auto, attack, smooth, loop, grain, smear
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .auto: return "ピッチの方式に合わせる"
+        case .attack: return "アタックを守る"
+        case .smooth: return "なめらか（持続音）"
+        case .loop: return "一部を繰り返す"
+        case .grain: return "細切れ（グリッチ）"
+        case .smear: return "極端に伸ばす（溶ける音）"
+        }
+    }
+    var note: String {
+        switch self {
+        case .auto: return "ピッチと同じ方式で、全体を均等に伸縮します"
+        case .attack: return "音の出だしは元のまま残し、間だけを伸縮します。リズムや打楽器に"
+        case .smooth: return "揺れの少ない長い音に。出だしは少しぼやけます"
+        case .loop: return "安定した部分だけを繰り返して伸ばします。出だしと終わりは元の音のまま。縮めるときは均等になります"
+        case .grain: return "窓の長さごとに切ってつなぎます。窓は単純窓の設定を使います"
+        case .smear: return "何倍にも伸ばす用。声や曲が、パッドのような持続音になります"
+        }
+    }
+}
+
 struct Take: Codable, Hashable, Identifiable {
     var id = UUID()
     var name = ""
@@ -114,6 +139,7 @@ struct Take: Codable, Hashable, Identifiable {
     var flatten = false
     var formant = 0.0
     var keepFormant = false     // 曲・和音で声質を保つ
+    var stretch = StretchMode.auto
     var window = 50.0, windowFade = 15.0    // ミリ秒
     var volume = 0.0, pan = 0.0
     var channels = ChannelMode.normal
@@ -303,14 +329,22 @@ struct NoteSplit {
     var method = PitchMethod.voice
     var flatten = true
     var loop = false
+    var fit = false             // 短い素材を音符の長さまで伸ばす
+    var stretch = StretchMode.auto
 }
 
 /// 音符と同じ位置・長さのアイテムを作る。和音は重ならないように別トラックへ分ける
-func itemTracks(from t: Track, _ o: NoteSplit) -> [Track] {
+func itemTracks(from t: Track, _ o: NoteSplit, in p: Project? = nil) -> [Track] {
+    let source = p?.clips.first { $0.id == o.clip }.map { $0.end - $0.start }
     let notes = t.notes.sorted { ($0.beat, -$0.pitch) < ($1.beat, -$1.pitch) }
     var rows: [(key: Int, end: Double, items: [Item])] = []
     for n in notes {
         var take = Take(clip: o.clip, method: o.method, flatten: o.flatten && !o.drum)
+        take.stretch = o.stretch
+        if o.fit, !o.loop, let p, let source {
+            let need = p.seconds(n.beat + n.length) - p.seconds(n.beat)
+            if need > source { take.rate = max(0.05, source / need) }
+        }
         take.pitch = o.drum ? 0 : Double(n.pitch + t.transpose) - o.base
         var item = Item(beat: n.beat, length: n.length, takes: [take], fadeIn: o.fadeIn, fadeOut: o.fadeOut)
         item.loop = o.loop
@@ -452,10 +486,15 @@ func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout It
     else {
         var rate = t.rate
         if !t.keepPitch, rate != 1 { l = resample(l, rate, n + 4); r = resample(r, rate, n + 4); rate = 1 }
+        if t.stretch != .auto, abs(rate - 1) > 1e-9 {
+            // 先に長さだけを変え、そのあと音程を変える
+            (l, r) = lengthen(l, r, t, rate: rate, n)
+            rate = 1
+        }
         let voice = t.method.solo && Double(l.count) / sampleRate <= shortSource
         if voice, t.flatten || t.formant != 0 || ratio != 1 || rate != 1 {
             // 無音まで解析しないよう、音のある所までにする
-            let used = min(l.count, max(1, loop ? l.count : R - o))
+            let used = min(l.count, max(1, loop || rate != t.rate ? l.count : R - o))
             let cl = Array(l[0..<used]), cr = Array(r[0..<used])
             let mono = zip(cl, cr).map { ($0 + $1) / 2 }
             let root = clip?.root ?? analyze(mono).root
@@ -468,7 +507,7 @@ func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout It
         } else if t.method != .light, t.method != .window, ratio != 1 || rate != 1 || t.formant != 0 {
             let used = min(l.count, max(1, Int((Double(n) * rate).rounded())))
             var a = [Float](repeating: 0, count: n), b = a
-            ks_stretch(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio), Float(pow(2, t.formant / 12)), t.keepFormant || t.method.solo ? 1 : 0)
+            ks_stretch(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio), Float(pow(2, t.formant / 12)), t.keepFormant || t.method.solo ? 1 : 0, 0)
             l = a; r = b
         } else if ratio != 1 || rate != 1 {
             let len = Int(Double(n) * ratio) + 4
