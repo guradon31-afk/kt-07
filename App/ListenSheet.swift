@@ -34,7 +34,10 @@ struct EarMemo: Codable { var media: UUID; var seconds: Double; var grid: BeatGr
 
 @MainActor @Observable
 final class Scribe {
-    var stage = "", done = 0.0, found = 0, began = Date.now
+    var stage = ""
+    var done = 0.0
+    var found = 0
+    var began = Date.now
     var memo: EarMemo?
     var error: String?
     private(set) var running = false
