@@ -12,6 +12,7 @@ targets:
       - App
       - path: Stretch
         excludes: ["third/**"]
+      - Net
     scheme: {}
     info:
       path: App/Info.plist
@@ -24,11 +25,12 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.kite
-        SWIFT_OBJC_BRIDGING_HEADER: Stretch/include/ks.h
+        SWIFT_OBJC_BRIDGING_HEADER: App/Bridge.h
         CLANG_CXX_LANGUAGE_STANDARD: c++17
+        GCC_OPTIMIZATION_LEVEL: 3
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.13.0"
+        MARKETING_VERSION: "0.14.0"
         CURRENT_PROJECT_VERSION: "2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

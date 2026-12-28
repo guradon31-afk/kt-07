@@ -10,10 +10,12 @@ struct TracksView: View {
     @State private var picking = false
     @State private var song: MidiSong?
     @State private var editing: Track?
+    @State private var listening = false
     var body: some View {
         List {
             Section {
                 Button("MIDIを読み込む", systemImage: "pianokeys") { picking = true }
+                Button("曲から耳コピする・BPMを調べる", systemImage: "ear") { listening = true }
                 Button("空のトラックを追加", systemImage: "plus") {
                     let t = Track(name: "トラック\(editor.project.tracks.count + 1)", clip: editor.project.clips.first?.id)
                     editor.edit { $0.tracks.append(t) }; editor.selected = t.id
@@ -73,6 +75,7 @@ struct TracksView: View {
         .sheet(isPresented: Binding(get: { song != nil }, set: { if !$0 { song = nil } })) {
             if let song { MidiSheet(editor: editor, song: song) }
         }
+        .sheet(isPresented: $listening) { ListenSheet(editor: editor) }
         .sheet(item: $converting) { t in ConvertSheet(editor: editor, track: t, done: openArrange) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
         .sheet(item: $editing) { t in TrackSettings(editor: editor, id: t.id) }
@@ -87,6 +90,8 @@ struct TracksView: View {
 struct MidiSheet: View {
     let editor: Editor
     let song: MidiSong
+    var extra: ((inout Project) -> Void)?     // 一緒に取り込むもの
+    var done: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var skip: Set<UUID> = []
     @State private var clips: [UUID: UUID] = [:]
@@ -94,7 +99,7 @@ struct MidiSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Toggle("テンポと拍子もMIDIに合わせる", isOn: $useTempo)
+                Toggle("テンポと拍子も合わせる", isOn: $useTempo)
                 ForEach(song.parts) { part in
                     VStack(alignment: .leading) {
                         Toggle(isOn: Binding(get: { !skip.contains(part.id) }, set: { if $0 { skip.remove(part.id) } else { skip.insert(part.id) } })) {
@@ -107,10 +112,10 @@ struct MidiSheet: View {
                     }
                 }
             }
-            .navigationTitle("MIDIの読み込み").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(extra == nil ? "MIDIの読み込み" : "トラックに追加").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("追加") { add(); dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("追加") { add(); dismiss(); done?() } }
             }
         }
     }
@@ -121,6 +126,7 @@ struct MidiSheet: View {
         editor.edit { p in
             if useTempo { p.setTempo(song.tempo); p.meter = song.meter }
             p.tracks += new
+            extra?(&p)
         }
         if let f = new.first { editor.selected = f.id }
     }

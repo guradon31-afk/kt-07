@@ -18,12 +18,12 @@ enum MediaIO {
     }
 
     /// 指定範囲だけを48kHzで読む。大きな動画でもメモリを使いすぎない
-    static func read(_ url: URL, from start: Double, to end: Double?, chunk: (UnsafeBufferPointer<Float>, Int) -> Void) async throws {
+    static func read(_ url: URL, from start: Double, to end: Double?, rate: Double = sampleRate, chunk: (UnsafeBufferPointer<Float>, Int) -> Void) async throws {
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw AppError("音声が入っていません") }
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 2,
+            AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: rate, AVNumberOfChannelsKey: 2,
             AVLinearPCMBitDepthKey: 32, AVLinearPCMIsFloatKey: true,
             AVLinearPCMIsBigEndianKey: false, AVLinearPCMIsNonInterleaved: false,
         ])
@@ -44,10 +44,20 @@ enum MediaIO {
             }
             let at = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(buf)) - max(0, start)
             scratch.withUnsafeBufferPointer { p in
-                chunk(UnsafeBufferPointer(rebasing: p[0..<n]), Int((at * sampleRate).rounded()))
+                chunk(UnsafeBufferPointer(rebasing: p[0..<n]), Int((at * rate).rounded()))
             }
         }
         if reader.status == .failed { throw reader.error ?? AppError("音声を読めません") }
+    }
+
+    /// 先頭から指定秒数までを、指定した細かさのモノラルで読む
+    static func mono(_ url: URL, rate: Double, seconds: Double) async throws -> [Float] {
+        let n = max(0, Int(seconds * rate))
+        var x = [Float](repeating: 0, count: n)
+        try await read(url, from: 0, to: seconds, rate: rate) { p, at in
+            for i in 0..<(p.count / 2) where at + i >= 0 && at + i < n { x[at + i] = (p[i * 2] + p[i * 2 + 1]) / 2 }
+        }
+        return x
     }
 
     static func decode(_ url: URL, from start: Double, to end: Double) async throws -> Stereo {
