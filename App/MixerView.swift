@@ -1,41 +1,133 @@
 import SwiftUI
 
+func trackColor(_ i: Int) -> Color { Color(hue: (0.56 + Double(i) * 0.618).truncatingRemainder(dividingBy: 1), saturation: 0.55, brightness: 0.8) }
+
+/// 下に並ぶミキサー。配置画面の下段と、全画面のタブの両方で使う
 struct MixerView: View {
     let editor: Editor
     @State private var fx: Track?
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(alignment: .top, spacing: 8) {
-                ForEach(Array(editor.project.tracks.enumerated()), id: \.element.id) { i, t in strip(i, t) }
-                VStack {
-                    Text("全体").font(.caption.bold())
-                    Fader(value: Binding(get: { editor.project.master }, set: { v in editor.edit { $0.master = v } }),
-                          level: { editor.player.masterMeter }, active: editor.playing)
-                }
-                .frame(width: 76).padding(6).background(Color(white: 0.2), in: .rect(cornerRadius: 8))
-            }.padding(8)
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                HStack(spacing: 4) {
+                    master
+                    ForEach(Array(editor.project.tracks.enumerated()), id: \.element.id) { i, t in strip(i, t).id(t.id) }
+                }.padding(.horizontal, 6).padding(.vertical, 4)
+            }
+            .onChange(of: editor.selected) { _, id in withAnimation { reader.scrollTo(id) } }
         }
         .sheet(item: $fx) { t in EffectsSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }
     }
-    private func strip(_ i: Int, _ t: Track) -> some View {
-        VStack(spacing: 6) {
-            Text(t.name).font(.caption).lineLimit(1)
-            HStack(spacing: 4) {
-                flag("M", t.mute, .red) { editor.editTrack(t.id) { $0.mute.toggle() } }
-                flag("S", t.solo, .yellow) { editor.editTrack(t.id) { $0.solo.toggle() } }
-            }
-            Button("FX") { fx = t }.buttonStyle(.bordered).controlSize(.small)
-                .tint(t.fx == Effects() ? .gray : .green)
-            Text(t.pan == 0 ? "中央" : String(format: "%@%.0f", t.pan < 0 ? "左" : "右", abs(t.pan) * 100)).font(.caption2)
-            Slider(value: Binding(get: { t.pan }, set: { v in editor.editTrack(t.id) { $0.pan = abs(v) < 0.06 ? 0 : v } }), in: -1...1)
-            Fader(value: editor.bind(t.id, \.volume, 0), level: { editor.player.meter(i) }, active: editor.playing)
+    private var master: some View {
+        VStack(spacing: 4) {
+            Fader(value: Binding(get: { editor.project.master }, set: { v in editor.edit { $0.master = v } }),
+                  level: { editor.player.masterMeter }, active: editor.playing)
+            Text("マスター").font(.caption2.bold())
         }
-        .frame(width: 84).padding(6).background(Color(white: 0.13), in: .rect(cornerRadius: 8))
+        .frame(width: 70).padding(5).background(Color(white: 0.24), in: .rect(cornerRadius: 6))
     }
-    private func flag(_ s: String, _ on: Bool, _ c: Color, _ act: @escaping () -> Void) -> some View {
-        Button(s, action: act).font(.caption.bold()).frame(width: 36, height: 30)
-            .foregroundStyle(on ? Color.black : Color.white).background(on ? c : Color(white: 0.3), in: .rect(cornerRadius: 5))
-            .accessibilityLabel(s == "M" ? "ミュート" : "ソロ").accessibilityAddTraits(on ? .isSelected : [])
+    private func strip(_ i: Int, _ t: Track) -> some View {
+        VStack(spacing: 4) {
+            PanBar(value: Binding(get: { t.pan }, set: { v in editor.editTrack(t.id) { $0.pan = v } }))
+            HStack(alignment: .top, spacing: 4) {
+                Fader(value: editor.bind(t.id, \.volume, 0), level: { editor.player.meter(i) }, active: editor.playing)
+                VStack(spacing: 5) {
+                    TrackFlag(text: "M", label: "ミュート", on: t.mute, color: .red) { editor.editTrack(t.id) { $0.mute.toggle() } }
+                    TrackFlag(text: "S", label: "ソロ", on: t.solo, color: .yellow) { editor.editTrack(t.id) { $0.solo.toggle() } }
+                    TrackFlag(text: "FX", label: "エフェクト", on: t.fx != Effects(), color: .green) { fx = t }
+                }
+            }
+            Text("\(i + 1) \(t.name)").font(.caption2).lineLimit(1).frame(maxWidth: .infinity)
+                .padding(.vertical, 2).background(trackColor(i).opacity(0.55), in: .rect(cornerRadius: 3))
+                .onTapGesture { editor.selected = t.id }
+        }
+        .frame(width: 96).padding(5)
+        .background(Color(white: t.id == editor.selected ? 0.28 : 0.16), in: .rect(cornerRadius: 6))
+    }
+}
+
+struct TrackFlag: View {
+    let text: String, label: String
+    let on: Bool
+    let color: Color
+    var width: CGFloat = 32
+    var height: CGFloat = 28
+    let act: () -> Void
+    var body: some View {
+        Button(action: act) {
+            Text(text).font(.caption2.bold()).frame(width: width, height: height)
+                .foregroundStyle(on ? Color.black : Color.white)
+                .background(on ? color : Color(white: 0.34), in: .rect(cornerRadius: 4))
+        }
+        .buttonStyle(.plain).accessibilityLabel(label).accessibilityAddTraits(on ? .isSelected : [])
+    }
+}
+
+/// 横にドラッグするパン。2回タップで中央
+struct PanBar: View {
+    @Binding var value: Double
+    @State private var from: Double?
+    var body: some View {
+        GeometryReader { g in
+            let w = Double(g.size.width), half = w / 2, size = abs(value) * half
+            ZStack(alignment: .leading) {
+                Color(white: 0.08)
+                Color.orange.opacity(0.7).frame(width: CGFloat(max(2, size))).offset(x: CGFloat(value < 0 ? half - size : half))
+                Text(value == 0 ? "中央" : String(format: "%@%.0f", value < 0 ? "左" : "右", abs(value) * 100))
+                    .font(.system(size: 10)).frame(maxWidth: .infinity)
+            }
+            .clipShape(.rect(cornerRadius: 3)).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 4).onChanged { d in
+                if from == nil { from = value }
+                let v = max(-1, min(1, (from ?? 0) + Double(d.translation.width) / half))
+                value = abs(v) < 0.06 ? 0 : v
+            }.onEnded { _ in from = nil })
+            .onTapGesture(count: 2) { value = 0 }
+        }
+        .frame(height: 20)
+        .accessibilityElement().accessibilityLabel("パン").accessibilityValue(String(format: "%.0f", value * 100))
+        .accessibilityAdjustableAction { value = max(-1, min(1, value + ($0 == .increment ? 0.1 : -0.1))) }
+    }
+}
+
+/// 横にドラッグする音量。2回タップで0dB
+struct VolumeBar: View {
+    @Binding var value: Double
+    @State private var from: Double?
+    var body: some View {
+        GeometryReader { g in
+            let w = Double(g.size.width)
+            ZStack(alignment: .leading) {
+                Color(white: 0.08)
+                Color(white: 0.5).frame(width: CGFloat(max(0, min(1, (value + 48) / 60)) * w))
+                Text(String(format: "%+.1f", value)).font(.system(size: 10)).monospacedDigit().frame(maxWidth: .infinity)
+            }
+            .clipShape(.rect(cornerRadius: 3)).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 4).onChanged { d in
+                if from == nil { from = value }
+                value = max(-48, min(12, (from ?? 0) + Double(d.translation.width) / w * 60))
+            }.onEnded { _ in from = nil })
+            .onTapGesture(count: 2) { value = 0 }
+        }
+        .accessibilityElement().accessibilityLabel("音量").accessibilityValue(String(format: "%.1fデシベル", value))
+        .accessibilityAdjustableAction { value = max(-48, min(12, value + ($0 == .increment ? 1 : -1))) }
+    }
+}
+
+struct Meter: View {
+    let level: () -> Float
+    let active: Bool
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 0.05, paused: !active)) { tl in
+            let _ = tl.date
+            let db = 20 * log10(max(Double(level()), 1e-4))
+            Canvas { ctx, s in
+                ctx.fill(Path(CGRect(origin: .zero, size: s)), with: .color(.black))
+                let h = Double(s.height) * max(0, min(1, (db + 60) / 60))
+                ctx.fill(Path(CGRect(x: 0, y: Double(s.height) - h, width: Double(s.width), height: h)),
+                         with: .color(db > -0.5 ? Color.red : db > -9 ? Color.yellow : Color.green))
+            }
+        }
     }
 }
 
@@ -47,35 +139,28 @@ struct Fader: View {
     @State private var from: Double?
     private let range = -48.0...12.0
     var body: some View {
-        VStack(spacing: 4) {
+        VStack(spacing: 3) {
             GeometryReader { g in
-                let full = Double(g.size.height)
-                let h = full - 24
+                let h = max(1, Double(g.size.height) - 22)
                 let y = (range.upperBound - value) / 60 * h
-                HStack(spacing: 10) {
-                    TimelineView(.animation(minimumInterval: 0.05, paused: !active)) { _ in
-                        let db = 20 * log10(max(Double(level()), 1e-4))
-                        ZStack(alignment: .bottom) {
-                            Color.black
-                            Rectangle().fill(db > -0.5 ? Color.red : db > -9 ? Color.yellow : Color.green)
-                                .frame(height: CGFloat(full * max(0, min(1, (db + 60) / 60))))
-                        }
-                    }.frame(width: 8)
+                HStack(spacing: 5) {
+                    Meter(level: level, active: active).frame(width: 8)
                     ZStack(alignment: .top) {
                         Capsule().fill(.black).frame(width: 4).frame(maxHeight: .infinity)
-                        RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.75)).frame(width: 40, height: 24)
+                        Rectangle().fill(Color(white: 0.5)).frame(width: 22, height: 1).offset(y: CGFloat(12.0 / 60 * h + 11))
+                        RoundedRectangle(cornerRadius: 3).fill(Color(white: 0.78)).frame(width: 34, height: 22)
                             .overlay(Rectangle().fill(.black).frame(height: 1.5)).offset(y: CGFloat(y))
-                    }.frame(width: 44)
+                    }.frame(width: 36)
                 }
                 .frame(maxWidth: .infinity)
                 .contentShape(Rectangle())
                 .gesture(DragGesture(minimumDistance: 4).onChanged { d in
                     if from == nil { from = value }
-                    value = min(range.upperBound, max(range.lowerBound, from! - Double(d.translation.height) / h * 60))
+                    value = min(range.upperBound, max(range.lowerBound, (from ?? 0) - Double(d.translation.height) / h * 60))
                 }.onEnded { _ in from = nil })
                 .onTapGesture(count: 2) { value = 0 }
             }
-            Text(String(format: "%+.1f", value)).font(.caption2).monospacedDigit()
+            Text(String(format: "%+.1f", value)).font(.system(size: 10)).monospacedDigit()
         }
         .accessibilityElement().accessibilityLabel("音量").accessibilityValue(String(format: "%.1fデシベル", value))
         .accessibilityAdjustableAction { value = min(12, max(-48, value + ($0 == .increment ? 1 : -1))) }

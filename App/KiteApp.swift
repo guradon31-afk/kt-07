@@ -112,6 +112,8 @@ struct EditorView: View {
             Button("先頭へ", systemImage: "backward.end.fill") { editor.seek(0) }
             Button(editor.playing ? "停止" : "再生", systemImage: editor.playing ? "stop.fill" : "play.fill") { editor.toggle() }
                 .font(.title)
+            Button("ループ", systemImage: "repeat") { editor.toggleLoop() }
+                .foregroundStyle(editor.looping ? Color.green : Color.secondary)
             TimelineView(.periodic(from: .now, by: 0.1)) { _ in
                 let s = editor.player.seconds
                 Text(String(format: "%d:%04.1f", Int(s) / 60, s.truncatingRemainder(dividingBy: 60))).monospacedDigit()

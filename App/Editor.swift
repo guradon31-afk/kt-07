@@ -72,6 +72,8 @@ final class Editor {
     private(set) var playing = false
     var selected: UUID?
     var picked: Set<UUID> = []              // 選択中のアイテム
+    private(set) var range: ClosedRange<Double>?        // 時間範囲（拍）
+    private(set) var looping = false
     private(set) var peaks: [UUID: [Float]] = [:]
     @ObservationIgnored private var scanning: Set<UUID> = []
     var message: String?
@@ -136,18 +138,76 @@ final class Editor {
         }
         picked = ids
     }
+    /// 操作の対象。選択がなければ、選択中トラックのアイテム
+    private func targets(_ p: Project) -> Set<UUID> {
+        picked.isEmpty ? Set((track(selected)?.items ?? []).map(\.id)) : picked
+    }
+    /// 時間範囲があればその両端で、なければ再生位置で分ける
     func splitPicked() {
-        let at = project.beat(player.seconds); var hit = false
+        let at = range.map { [$0.lowerBound, $0.upperBound] } ?? [project.beat(player.seconds)]
+        slice(at) { _ in true }
+    }
+    /// 時間範囲の外側を消す
+    func cropPicked() {
+        guard let r = range else { message = "先に上の目盛りを横になぞって範囲を決めてください"; return }
+        slice([r.lowerBound, r.upperBound]) { $0.beat >= r.lowerBound - 1e-6 && $0.beat + $0.length <= r.upperBound + 1e-6 }
+    }
+    private func slice(_ at: [Double], keep: (Item) -> Bool) {
+        let ids = targets(project); var hit = false, inside: Set<UUID> = []
+        let r = range
         edit { p in
             for t in p.tracks.indices {
                 p.tracks[t].items = p.tracks[t].items.flatMap { i -> [Item] in
-                    guard picked.isEmpty ? p.tracks[t].id == selected : picked.contains(i.id), !i.lock, let (a, b) = p.split(i, at: at) else { return [i] }
-                    hit = true; return [a, b]
+                    guard ids.contains(i.id), !i.lock else { return [i] }
+                    let parts = p.pieces(i, at: at)
+                    if parts.count == 1 { return parts }        // 線がかかっていないものは触らない
+                    hit = true
+                    let left = parts.filter(keep)
+                    for x in left where r.map({ x.beat >= $0.lowerBound - 1e-6 && x.beat < $0.upperBound - 1e-6 }) ?? (x.id != i.id) { inside.insert(x.id) }
+                    return left
                 }
             }
         }
-        if !hit { message = "赤い再生位置をアイテムの上に置いてから分割してください" }
+        if hit { picked = inside } else { message = "アイテムを選び、赤い線か範囲をその上に置いてください" }
     }
+    /// 配置画面の音から、素材の切り出しを始める
+    func clipFromItem() -> Clip? {
+        let now = project.beat(player.seconds), a = range?.lowerBound ?? now, b = range?.upperBound ?? now
+        let all = project.tracks.flatMap(\.items).filter { targets(project).contains($0.id) && !$0.isEmpty }.sorted { $0.beat < $1.beat }
+        guard let i = all.first(where: { $0.beat < max(b, a + 1e-6) && $0.beat + $0.length > a }) ?? (picked.isEmpty ? nil : all.first) else {
+            message = "切り出したい音声をタップで選んでください"; return nil
+        }
+        var from = i.beat, to = i.beat + i.length
+        if let r = range, r.lowerBound < to, r.upperBound > from { from = max(from, r.lowerBound); to = min(to, r.upperBound) }
+        else if project.seconds(to) - project.seconds(from) > 5 {
+            // 長い音声は、再生位置から1秒を初めの候補にする
+            if now > from, now < to { from = now }
+            to = min(to, project.beat(project.seconds(from) + 1))
+        }
+        guard let s = project.sourceRange(i, from, to) else { message = "この位置には音がありません"; return nil }
+        return Clip(name: "素材\(project.clips.count + 1)", media: s.media, start: s.start, vowel: s.start, end: s.end)
+    }
+
+    // MARK: 時間範囲とループ
+
+    func setRange(_ r: ClosedRange<Double>?) { range = r; if r == nil { looping = false }; updateLoop() }
+    func toggleLoop() {
+        guard range != nil else { message = "先に「配置」の目盛りを横になぞって範囲を決めてください"; return }
+        looping.toggle(); updateLoop()
+    }
+    private var loopSeconds: ClosedRange<Double>? {
+        guard looping, let r = range else { return nil }
+        return project.seconds(r.lowerBound)...project.seconds(r.upperBound)
+    }
+    private func updateLoop() { player.setLoop(loopSeconds) }
+
+    func moveTrack(_ id: UUID, _ by: Int) {
+        edit { p in
+            guard let i = p.tracks.firstIndex(where: { $0.id == id }), p.tracks.indices.contains(i + by) else { return }
+            p.tracks.swapAt(i, i + by)
+        }
+    }
+
     /// 選択中の音声トラック（なければ新しく作る）の再生位置に置く
     func place(clip: Clip? = nil, media: Media? = nil) {
         guard let sec = clip.map({ $0.end - $0.start }) ?? media?.duration, sec > 0 else { return }
@@ -213,6 +273,7 @@ final class Editor {
 
     private func refresh() {
         scanPeaks()
+        updateLoop()
         player.setGains(project.gains())
         job?.cancel()
         let p = project, old = cache
@@ -238,12 +299,13 @@ final class Editor {
 
     func toggle() {
         if playing { player.stop(); playing = false; return }
-        if player.seconds >= length { seek(0) }
+        if let r = loopSeconds { if !r.contains(player.seconds) || player.seconds >= r.upperBound - 0.01 { seek(r.lowerBound) } }
+        else if player.seconds >= length { seek(0) }
         do { try player.play(); playing = true } catch { message = error.localizedDescription }
     }
     func tick() {
         guard playing else { return }
-        if player.seconds > length + 0.3 || !player.running { player.stop(); playing = false }
+        if (loopSeconds == nil && player.seconds > length + 0.3) || !player.running { player.stop(); playing = false }
     }
     func close() { player.stop(); playing = false; try? Files.save(project) }
 

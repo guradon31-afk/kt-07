@@ -6,7 +6,9 @@ struct PickedMovie: Transferable {
     let url: URL
     static var transferRepresentation: some TransferRepresentation {
         FileRepresentation(importedContentType: .movie) { f in
-            let to = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + f.file.lastPathComponent)
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let to = dir.appendingPathComponent(f.file.lastPathComponent)
             try FileManager.default.copyItem(at: f.file, to: to)
             return PickedMovie(url: to)
         }
@@ -67,7 +69,7 @@ struct ClipsView: View {
                 do {
                     guard let m = try await item.loadTransferable(type: PickedMovie.self) else { return }
                     await editor.addMedia(m.url)
-                    try? FileManager.default.removeItem(at: m.url)
+                    try? FileManager.default.removeItem(at: m.url.deletingLastPathComponent())
                 } catch { editor.message = "動画を取り出せませんでした: \(error.localizedDescription)" }
             }
         }
@@ -78,6 +80,7 @@ struct ClipsView: View {
 struct ClipEditor: View {
     let editor: Editor
     @State var clip: Clip
+    var auto = false                 // 開いたときに音程を検出する
     @Environment(\.dismiss) private var dismiss
     @State private var peaks: [Float] = []
     @State private var left = 0.0
@@ -137,6 +140,8 @@ struct ClipEditor: View {
             .task {
                 span = min(total, max(2, (clip.end - clip.start) * 2))
                 left = clamp(clip.start - span * 0.2)
+                if auto { detect() }
+                if let p = editor.peaks[clip.media] { peaks = p; return }
                 guard let url else { return }
                 do { peaks = try await MediaIO.peaks(url, duration: total) } catch { self.error = error.localizedDescription }
             }

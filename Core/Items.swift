@@ -201,6 +201,27 @@ extension Project {
         return (l, r)
     }
 
+    /// アイテムのfrom〜to拍で鳴っている部分が、元ファイルの何秒から何秒か
+    func sourceRange(_ i: Item, _ from: Double, _ to: Double) -> (media: UUID, start: Double, end: Double)? {
+        guard let g = region(i.take) else { return nil }
+        let lo = max(from, i.beat), hi = min(to, i.beat + i.length)
+        guard hi > lo else { return nil }
+        let zero = seconds(i.beat)
+        var a = i.take.offset + (seconds(lo) - zero) * i.take.speed
+        let len = (seconds(hi) - seconds(lo)) * i.take.speed
+        if i.loop { a = a.truncatingRemainder(dividingBy: g.length); if a < 0 { a += g.length } }
+        let s = max(0, a), e = min(g.length, a + len)
+        guard e - s > 0.01 else { return nil }
+        return i.take.reverse ? (g.media, g.start + g.length - e, g.start + g.length - s) : (g.media, g.start + s, g.start + e)
+    }
+
+    /// 指定した拍すべてでアイテムを分ける
+    func pieces(_ i: Item, at beats: [Double]) -> [Item] {
+        var out = [i]
+        for b in beats.sorted() { if let (l, r) = split(out[out.count - 1], at: b) { out[out.count - 1] = l; out.append(r) } }
+        return out
+    }
+
     /// 左端を動かす（中身の位置は変えない）
     func trimmedStart(_ i: Item, to b: Double) -> Item {
         var n = i
@@ -408,6 +429,12 @@ func renderItems(_ t: Track, _ p: Project, _ cache: inout ItemCache, _ load: Sou
 
 // MARK: 保存形式
 
+/// 写真から読み込んだときに付いていた長い識別番号を名前から外す
+func cleanName(_ s: String) -> String {
+    guard let r = s.range(of: "^[0-9A-Fa-f]{8}(-[0-9A-Fa-f]{4}){3}-[0-9A-Fa-f]{12}-", options: .regularExpression), r.upperBound < s.endIndex else { return s }
+    return String(s[r.upperBound...])
+}
+
 /// 古い版で保存したファイルに足りない項目を、今の初期値で補って読む
 func decodeProject(_ data: Data) throws -> Project {
     func object<T: Encodable>(_ v: T) throws -> [String: Any] {
@@ -426,5 +453,10 @@ func decodeProject(_ data: Data) throws -> Project {
         }
         return t
     }
-    return try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: p))
+    var out = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: p))
+    for i in out.media.indices { out.media[i].name = cleanName(out.media[i].name) }
+    for t in out.tracks.indices { for i in out.tracks[t].items.indices { for k in out.tracks[t].items[i].takes.indices {
+        out.tracks[t].items[i].takes[k].name = cleanName(out.tracks[t].items[i].takes[k].name)
+    } } }
+    return out
 }

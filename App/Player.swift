@@ -6,16 +6,31 @@ private final class Shared {
     let gains = UnsafeMutablePointer<Float>.allocate(capacity: maxTracks * 2)
     let meters = UnsafeMutablePointer<Float>.allocate(capacity: maxTracks + 1)
     let position = UnsafeMutablePointer<Int>.allocate(capacity: 1)
+    let loop = UnsafeMutablePointer<Int>.allocate(capacity: 2)     // 始まりと終わり。終わりが0なら繰り返さない
     let limiter = Limiter()
     var stems: [Stem] = []                 // エンジン停止中だけ差し替える
     init() {
         gains.initialize(repeating: 0, count: Self.maxTracks * 2)
         meters.initialize(repeating: 0, count: Self.maxTracks + 1)
         position.initialize(to: 0)
+        loop.initialize(repeating: 0, count: 2)
     }
-    deinit { gains.deallocate(); meters.deallocate(); position.deallocate() }
+    deinit { gains.deallocate(); meters.deallocate(); position.deallocate(); loop.deallocate() }
 
     func render(_ frames: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>) {
+        var done = 0
+        while done < frames {
+            var n = frames - done
+            let from = loop[0], to = loop[1], at = position.pointee
+            let looping = to - from >= 480 && at < to
+            if looping { n = min(n, to - at) }
+            part(n, l + done, r + done)
+            done += n
+            if looping, position.pointee >= to { position.pointee = from }
+        }
+    }
+
+    private func part(_ frames: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>) {
         for i in 0..<frames { l[i] = 0; r[i] = 0 }
         let at = position.pointee
         for t in 0..<min(stems.count, Self.maxTracks) {
@@ -75,6 +90,11 @@ final class Player {
     var seconds: Double {
         get { Double(shared.position.pointee) / sampleRate }
         set { shared.position.pointee = max(0, Int(newValue * sampleRate)) }
+    }
+    func setLoop(_ r: ClosedRange<Double>?) {
+        shared.loop[1] = 0
+        guard let r else { return }
+        shared.loop[0] = max(0, Int(r.lowerBound * sampleRate)); shared.loop[1] = Int(r.upperBound * sampleRate)
     }
     var running: Bool { engine.isRunning }
     func meter(_ i: Int) -> Float { i < Shared.maxTracks ? shared.meters[i] : 0 }

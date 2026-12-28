@@ -2,48 +2,45 @@ import SwiftUI
 
 struct ArrangeView: View {
     let editor: Editor
-    private enum Tool: Hashable { case scroll, edit, select }
-    private enum Grab { case none, scroll, seek, move, left, right, fadeIn, fadeOut, box }
+    private enum Grab { case none, scroll, move, left, right, fadeIn, fadeOut, box, range }
     private struct Sheet: Identifiable { let id = UUID(); let ids: Set<UUID> }
-    @State private var tool = Tool.scroll
+    @AppStorage("dock") private var dock = true
+    @AppStorage("wideHead") private var wide = true
+    @AppStorage("dockHeight") private var dockHeight = 215.0
+    @State private var boxMode = false
     @State private var snap = 0.25
     @State private var left = 0.0
     @State private var top = 0.0             // 縦の位置（pt）
     @State private var beatW = 30.0
     @State private var grab = Grab.none
-    @State private var active = false
+    @State private var began: CGPoint?       // 今のドラッグの始点
+    @State private var dead: CGPoint?        // 拡大に使った指。離すまで無視する
     @State private var zooming = false
     @State private var origin = (left: 0.0, top: 0.0, beatW: 0.0)
+    @State private var anchor = 0.0          // 範囲指定で動かない側の拍
     @State private var target: UUID?
     @State private var draft: [UUID: Item] = [:]
     @State private var rowShift = 0
     @State private var box: CGRect?
     @State private var sheet: Sheet?
+    @State private var cutting: Clip?
+    @State private var settings: Track?
+    @State private var fx: Track?
     @State private var files = false
     @State private var height = 300.0
-    private let head = 72.0, ruler = 26.0, rowH = 74.0
+    @State private var headFrom: Double?
+    @State private var dockFrom: Double?
+    private let ruler = 30.0, rowH = 78.0
+    private var head: Double { wide ? 128 : 40 }
 
     private var tracks: [Track] { editor.project.tracks }
+    private var maxTop: Double { max(0, Double(tracks.count) * rowH + ruler - height + 40) }
 
     var body: some View {
-        VStack(spacing: 6) {
-            HStack {
-                Menu("追加", systemImage: "plus") {
-                    Section("切り出した素材") { ForEach(editor.project.clips) { c in Button(c.name) { editor.place(clip: c) } } }
-                    Section("読み込み済みのファイル") { ForEach(editor.project.media) { m in Button(m.name) { editor.place(media: m) } } }
-                    Button("新しいファイルを選ぶ") { files = true }
-                }
-                Spacer()
-                Picker("吸着", selection: $snap) {
-                    Text("1小節").tag(4.0); Text("1/4").tag(1.0); Text("1/8").tag(0.5); Text("1/16").tag(0.25); Text("1/32").tag(0.125)
-                    Text("3連1/8").tag(1.0 / 3); Text("3連1/16").tag(1.0 / 6); Text("なし").tag(0.0)
-                }
-                Picker("操作", selection: $tool) {
-                    Text("移動").tag(Tool.scroll); Text("編集").tag(Tool.edit); Text("範囲").tag(Tool.select)
-                }.pickerStyle(.segmented).frame(width: 160)
-            }.padding(.horizontal, 8)
+        VStack(spacing: 0) {
+            toolbar
             GeometryReader { g in
-                ZStack {
+                ZStack(alignment: .topLeading) {
                     Canvas { ctx, s in draw(ctx, s) }
                     TimelineView(.animation(paused: !editor.playing)) { tl in
                         let _ = (tl.date, editor.cursor)
@@ -52,46 +49,144 @@ struct ArrangeView: View {
                             if x >= head { ctx.fill(Path(CGRect(x: x, y: 0, width: 1.5, height: Double(s.height))), with: .color(.red)) }
                         }
                     }.allowsHitTesting(false)
+                    panels(Double(g.size.height))
                 }
                 .contentShape(Rectangle())
                 .gesture(drag)
                 .simultaneousGesture(zoom)
                 .onAppear { height = Double(g.size.height) }
-                .onChange(of: g.size.height) { _, h in height = Double(h) }
+                .onChange(of: g.size.height) { _, h in height = Double(h); top = min(top, maxTop) }
             }
             .clipped()
             controls
+            if dock {
+                grip
+                MixerView(editor: editor).frame(height: CGFloat(dockHeight)).background(Color(white: 0.07))
+            }
         }
         .sheet(item: $sheet) { s in ItemSheet(editor: editor, ids: s.ids) }
+        .sheet(item: $cutting) { c in ClipEditor(editor: editor, clip: c, auto: true) }
+        .sheet(item: $settings) { t in TrackSettings(editor: editor, id: t.id) }
+        .sheet(item: $fx) { t in EffectsSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }
         .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .audio]) { r in
             guard case .success(let u) = r else { return }
             Task { if let m = await editor.addMedia(u) { editor.place(media: m) } }
         }
     }
 
-    private var controls: some View {
-        HStack(spacing: 14) {
-            if editor.picked.isEmpty {
-                Text(hint).font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button("分割", systemImage: "scissors") { editor.splitPicked() }
-            } else {
-                Text("\(editor.picked.count)個").font(.caption).monospacedDigit()
-                Button("設定", systemImage: "slider.horizontal.3") { sheet = Sheet(ids: editor.picked) }.labelStyle(.titleAndIcon).buttonStyle(.borderedProminent)
-                Spacer()
-                Button("分割", systemImage: "scissors") { editor.splitPicked() }
-                Button("複製", systemImage: "plus.square.on.square") { editor.duplicatePicked() }
-                Button("削除", systemImage: "trash", role: .destructive) { editor.deletePicked() }
-                Button("選択を外す", systemImage: "xmark") { editor.picked = [] }
+    private var toolbar: some View {
+        HStack(spacing: 16) {
+            Button("見出しの幅", systemImage: "sidebar.left") { wide.toggle() }.foregroundStyle(wide ? Color.accentColor : Color.secondary)
+            Menu {
+                Section("切り出した素材") { ForEach(editor.project.clips) { c in Button(c.name) { editor.place(clip: c) } } }
+                Section("読み込み済みのファイル") { ForEach(editor.project.media) { m in Button(m.name) { editor.place(media: m) } } }
+                Button("新しいファイルを選ぶ") { files = true }
+            } label: { Label("追加", systemImage: "plus").labelStyle(.titleAndIcon) }
+            Spacer()
+            Picker("吸着", selection: $snap) {
+                Text("1小節").tag(4.0); Text("1/4").tag(1.0); Text("1/8").tag(0.5); Text("1/16").tag(0.25); Text("1/32").tag(0.125)
+                Text("3連1/8").tag(1.0 / 3); Text("3連1/16").tag(1.0 / 6); Text("吸着なし").tag(0.0)
             }
-        }.labelStyle(.iconOnly).frame(height: 40).padding(.horizontal, 10)
+            Button("囲んで選択", systemImage: "rectangle.dashed") { boxMode.toggle() }.foregroundStyle(boxMode ? Color.yellow : Color.secondary)
+            Button("ミキサー", systemImage: "slider.vertical.3") { withAnimation { dock.toggle() } }.foregroundStyle(dock ? Color.accentColor : Color.secondary)
+        }
+        .labelStyle(.iconOnly).frame(height: 40).padding(.horizontal, 12)
+    }
+
+    /// ミキサーの高さを変えるつまみ
+    private var grip: some View {
+        ZStack {
+            Color(white: 0.18)
+            Capsule().fill(Color(white: 0.5)).frame(width: 44, height: 4)
+        }
+        .frame(height: 16).contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global).onChanged { g in
+            if dockFrom == nil { dockFrom = dockHeight }
+            dockHeight = max(150, min(420, (dockFrom ?? 215) - Double(g.translation.height)))
+        }.onEnded { _ in dockFrom = nil })
+        .accessibilityLabel("ミキサーの高さ")
+    }
+
+    // MARK: トラックの見出し
+
+    private func panels(_ h: Double) -> some View {
+        ZStack(alignment: .topLeading) {
+            Color(white: 0.1)
+            ForEach(Array(tracks.enumerated()), id: \.element.id) { r, t in
+                if y(r) < h, y(r) + rowH > ruler { panel(r, t).offset(y: CGFloat(y(r) - ruler)) }
+            }
+        }
+        .frame(width: CGFloat(head), height: CGFloat(max(0, h - ruler)), alignment: .topLeading)
+        .clipped().contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 6).onChanged { g in
+            if headFrom == nil { headFrom = top }
+            top = max(0, min(maxTop, (headFrom ?? 0) - Double(g.translation.height)))
+        }.onEnded { _ in headFrom = nil })
+        .offset(y: CGFloat(ruler))
+    }
+    private func panel(_ r: Int, _ t: Track) -> some View {
+        HStack(spacing: 4) {
+            Text("\(r + 1)").font(.system(size: 10).bold()).foregroundStyle(.black)
+                .frame(width: 16).frame(maxHeight: .infinity).background(trackColor(r))
+            if wide {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(t.name).font(.caption2).lineLimit(1)
+                    HStack(spacing: 4) {
+                        TrackFlag(text: "M", label: "ミュート", on: t.mute, color: .red, width: 27, height: 26) { editor.editTrack(t.id) { $0.mute.toggle() } }
+                        TrackFlag(text: "S", label: "ソロ", on: t.solo, color: .yellow, width: 27, height: 26) { editor.editTrack(t.id) { $0.solo.toggle() } }
+                        TrackFlag(text: "FX", label: "エフェクト", on: t.fx != Effects(), color: .green, width: 27, height: 26) { fx = t }
+                    }
+                    VolumeBar(value: editor.bind(t.id, \.volume, 0)).frame(width: 89, height: 18)
+                }
+            }
+            Spacer(minLength: 0)
+            Meter(level: { editor.player.meter(r) }, active: editor.playing).frame(width: 5)
+        }
+        .frame(width: CGFloat(head) - 1, height: CGFloat(rowH) - 1)
+        .background(Color(white: t.id == editor.selected ? 0.36 : 0.22))
+        .contentShape(Rectangle())
+        .onTapGesture {
+            editor.selected = t.id
+            if boxMode { editor.picked.formUnion(t.items.map(\.id)) }
+        }
+        .contextMenu {
+            Button("トラック設定", systemImage: "gearshape") { settings = t }
+            Button("アイテムを全部選択", systemImage: "checkmark.circle") { editor.selected = t.id; editor.picked = Set(t.items.map(\.id)) }
+            Button("上へ", systemImage: "arrow.up") { editor.moveTrack(t.id, -1) }
+            Button("下へ", systemImage: "arrow.down") { editor.moveTrack(t.id, 1) }
+            Button("削除", systemImage: "trash", role: .destructive) { editor.edit { $0.tracks.removeAll { $0.id == t.id } } }
+        }
+    }
+
+    // MARK: 下の操作
+
+    private var controls: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 0) {
+                act("設定", "slider.horizontal.3", !editor.picked.isEmpty) { sheet = Sheet(ids: editor.picked) }
+                act("分割", "scissors") { editor.splitPicked() }
+                act("範囲だけ残す", "crop", editor.range != nil) { editor.cropPicked() }
+                act("素材に切り出す", "waveform.badge.plus") { cutting = editor.clipFromItem() }
+                act("複製", "plus.square.on.square", !editor.picked.isEmpty) { editor.duplicatePicked() }
+                act("削除", "trash", !editor.picked.isEmpty) { editor.deletePicked() }
+                act("解除", "xmark", !editor.picked.isEmpty || editor.range != nil) { editor.picked = []; editor.setRange(nil) }
+            }
+            Text(hint).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+        }
+        .padding(.vertical, 4).padding(.horizontal, 4)
+    }
+    private func act(_ title: String, _ icon: String, _ on: Bool = true, _ run: @escaping () -> Void) -> some View {
+        Button(action: run) {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 17)).frame(height: 20)
+                Text(title).font(.system(size: 9)).lineLimit(1).minimumScaleFactor(0.7)
+            }.frame(maxWidth: .infinity).contentShape(Rectangle())
+        }.disabled(!on)
     }
     private var hint: String {
-        switch tool {
-        case .scroll: return "ドラッグで移動、2本指で拡大、タップで選択"
-        case .edit: return "ドラッグで移動、両端で長さ、上の角でフェード"
-        case .select: return "囲んで選択、タップで追加・解除"
-        }
+        if boxMode { return "囲んで選択、タップで追加・解除。右上の点線で元に戻る" }
+        if !editor.picked.isEmpty { return "\(editor.picked.count)個選択中：そのままドラッグで移動、両端で長さ、上の角でフェード" }
+        return "音声をタップして選ぶとドラッグで動かせます。目盛りをなぞると範囲指定"
     }
 
     // MARK: 座標
@@ -113,58 +208,79 @@ struct ArrangeView: View {
 
     private var drag: some Gesture {
         DragGesture(minimumDistance: 0).onChanged { g in
-            if zooming { return }
-            if !active { active = true; origin = (left, top, beatW); begin(g.startLocation) }
+            if zooming { dead = g.startLocation }
+            if dead == g.startLocation { return }
+            if began != g.startLocation {
+                began = g.startLocation; origin = (left, top, beatW); draft = [:]; box = nil; rowShift = 0
+                begin(g.startLocation)
+            }
             let dx = Double(g.translation.width), dy = Double(g.translation.height)
-            if grab == .scroll {
+            switch grab {
+            case .none: break
+            case .scroll:
                 left = max(0, origin.left - dx / beatW)
-                top = max(0, min(max(0, Double(tracks.count) * rowH + ruler - height + 40), origin.top - dy))
-            } else if grab == .box {
+                top = max(0, min(maxTop, origin.top - dy))
+            case .box:
                 let a = g.startLocation, b = g.location
                 box = CGRect(x: min(a.x, b.x), y: min(a.y, b.y), width: abs(a.x - b.x), height: abs(a.y - b.y))
-            } else if hypot(dx, dy) > 4 { change(dx, dy) }
+            case .range:
+                if abs(dx) < 6 { return }
+                let b = max(0, snapped(beatAt(g.location)))
+                if abs(b - anchor) > 1e-6 { editor.setRange(min(anchor, b)...max(anchor, b)) }
+            default: if hypot(dx, dy) > 4 { change(dx, dy) }
+            }
         }.onEnded { g in
-            defer { active = false; grab = .none; draft = [:]; box = nil; rowShift = 0 }
-            if zooming { return }
+            defer { began = nil; dead = nil; grab = .none; draft = [:]; box = nil; rowShift = 0 }
+            if zooming || dead == g.startLocation { return }
             if hypot(Double(g.translation.width), Double(g.translation.height)) < 6 { tap(g.location); return }
             if grab == .box, let b = box {
                 for (r, t) in tracks.enumerated() { for i in t.items where rect(i, r).intersects(b) { editor.picked.insert(i.id) } }
             } else if !draft.isEmpty { commit() }
         }
     }
+    private func beatAt(_ p: CGPoint) -> Double { left + (Double(p.x) - head) / beatW }
     private func tap(_ p: CGPoint) {
         if Double(p.y) < ruler {
-            if Double(p.x) > head { editor.seek(editor.project.seconds(max(0, left + (Double(p.x) - head) / beatW))) }
+            if Double(p.x) > head { editor.seek(editor.project.seconds(max(0, beatAt(p)))) }
             return
         }
         if let r = rowAt(p) { editor.selected = tracks[r].id }
         if let i = hit(p) {
-            if tool == .select { if editor.picked.contains(i.id) { editor.picked.remove(i.id) } else { editor.picked.insert(i.id) } }
+            if boxMode { if editor.picked.contains(i.id) { editor.picked.remove(i.id) } else { editor.picked.insert(i.id) } }
             else { editor.picked = [i.id] }
-        } else if Double(p.x) <= head, let r = rowAt(p), tool == .select {
-            editor.picked.formUnion(tracks[r].items.map(\.id))      // 見出しをタップでトラック全部
-        } else if tool != .select { editor.picked = [] }
+        } else if !boxMode {
+            // 空いた所のタップは、選択を外して再生位置を動かす
+            editor.picked = []
+            editor.seek(editor.project.seconds(max(0, snapped(beatAt(p)))))
+        }
     }
     private func begin(_ p: CGPoint) {
         grab = .none; target = nil
-        if Double(p.y) < ruler { return }
-        if Double(p.x) <= head || tool == .scroll { grab = .scroll; return }
-        if tool == .select { grab = .box; return }
-        guard let i = hit(p), let row = rowAt(p) else { grab = .scroll; return }
-        if !editor.picked.contains(i.id) { editor.picked = [i.id] }
+        if Double(p.y) < ruler {
+            grab = .range
+            anchor = max(0, snapped(beatAt(p)))
+            if let r = editor.range {       // 端をつかんだら、その端だけ動かす
+                if abs(x(r.lowerBound) - Double(p.x)) < 16 { anchor = r.upperBound }
+                else if abs(x(r.upperBound) - Double(p.x)) < 16 { anchor = r.lowerBound }
+            }
+            return
+        }
+        if boxMode { grab = .box; return }
+        // 選択済みの音声の上なら編集、それ以外は画面を動かす
+        guard let i = hit(p), let row = rowAt(p), editor.picked.contains(i.id) else { grab = .scroll; return }
         editor.selected = tracks[row].id
         if i.lock { return }
         target = i.id; grab = .move
         let r = rect(i, row), px = Double(p.x), l = Double(r.minX), w = Double(r.width)
-        if w < 24 { return }
+        if w < 40 { return }                // 細いものは移動を優先
         if Double(p.y) < Double(r.minY) + 24 {
             // 上の角：今のフェードの端、または角の近く
             let sec = editor.project.seconds(i.beat + i.length) - editor.project.seconds(i.beat)
             let a = l + i.fadeIn.length / sec * w, b = l + w - i.fadeOut.length / sec * w
-            let near = min(22, w * 0.3)
+            let near = min(22, w * 0.25)
             if abs(px - a) < near || abs(px - b) < near { grab = abs(px - a) <= abs(px - b) ? .fadeIn : .fadeOut; return }
         }
-        let edge = min(16, w * 0.25)
+        let edge = min(16, w * 0.2)
         if px < l + edge { grab = .left } else if px > l + w - edge { grab = .right }
     }
     private func change(_ dx: Double, _ dy: Double) {
@@ -218,12 +334,11 @@ struct ArrangeView: View {
     }
     private var zoom: some Gesture {
         MagnifyGesture().onChanged { g in
-            if tool != .scroll { return }
-            if !zooming { zooming = true; origin = (left, top, beatW) }
+            if !zooming { zooming = true; dead = began; grab = .none; draft = [:]; box = nil; rowShift = 0; origin = (left, top, beatW) }
             let px = max(0, Double(g.startLocation.x) - head), at = origin.left + px / origin.beatW
             beatW = max(2, min(1200, origin.beatW * Double(g.magnification)))
             left = max(0, at - px / beatW)
-        }.onEnded { _ in zooming = false; active = false }
+        }.onEnded { _ in zooming = false }
     }
 
     // MARK: 描画
@@ -261,16 +376,15 @@ struct ArrangeView: View {
         }
         if let box { body.stroke(Path(box), with: .color(.yellow), lineWidth: 1) }
 
-        var side = ctx
-        side.clip(to: Path(CGRect(x: 0, y: ruler, width: head, height: h - ruler)))
-        for (r, t) in tracks.enumerated() where y(r) < h && y(r) + rowH > ruler {
-            let on = t.id == editor.selected
-            side.fill(Path(CGRect(x: 0, y: y(r), width: head - 1, height: rowH - 1)), with: .color(on ? Color.accentColor.opacity(0.6) : Color(white: 0.24)))
-            side.draw(Text(t.name).font(.caption2), in: CGRect(x: 4, y: y(r) + 6, width: head - 8, height: rowH - 30))
-            let tags = (t.mute ? "M " : "") + (t.solo ? "S " : "") + (t.fadeOn ? "F" : "")
-            side.draw(Text(tags).font(.caption2.bold()).foregroundStyle(.yellow), at: CGPoint(x: 4, y: y(r) + rowH - 12), anchor: .leading)
-        }
         ctx.fill(Path(CGRect(x: 0, y: 0, width: w, height: ruler)), with: .color(Color(white: 0.2)))
+        if let r = editor.range {
+            let a = max(head, x(r.lowerBound)), b = min(w, x(r.upperBound))
+            if b > a {
+                body.fill(Path(CGRect(x: a, y: ruler, width: b - a, height: h)), with: .color(.white.opacity(0.1)))
+                ctx.fill(Path(CGRect(x: a, y: 0, width: b - a, height: ruler)), with: .color((editor.looping ? Color.green : Color.blue).opacity(0.45)))
+                for e in [a, b] { ctx.fill(Path(CGRect(x: e - 1, y: 0, width: 2, height: ruler)), with: .color(.white)) }
+            }
+        }
         var free = -100.0
         for (i, b) in bars.enumerated() where b >= left {
             if x(b) - free < 30 { continue }

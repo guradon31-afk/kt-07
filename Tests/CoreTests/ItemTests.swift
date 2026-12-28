@@ -95,6 +95,23 @@ final class ItemTests: XCTestCase {
         }
         XCTAssertNil(p.split(item(0, 1), at: 1))
     }
+    func testSourceRange() async throws {
+        let p = setup((0..<96000).map { Float($0) / 96000 })
+        for (rev, rate) in [(false, 1.0), (true, 1.0), (false, 0.5)] {
+            let i = item(1, 1) { $0.reverse = rev; $0.rate = rate; $0.keepPitch = false; $0.offset = 0.2 }
+            let s = try await render(p, [i]), g = p.sourceRange(i, 1.25, 1.75)!
+            // 切り出した範囲の両端が、実際に鳴っている音と一致する
+            let a = s.l[Int(1.25 * 48000)], b = s.l[Int(1.75 * 48000) - 1]
+            XCTAssertEqual(Double(min(a, b)) * 2, g.start, accuracy: 1e-3); XCTAssertEqual(Double(max(a, b)) * 2, g.end, accuracy: 1e-3)
+        }
+        XCTAssertNil(p.sourceRange(item(1, 1), 3, 4))
+        XCTAssertEqual(p.sourceRange(item(1, 1), 0, 9)!.end, 1, accuracy: 1e-9)
+        XCTAssertEqual(p.pieces(item(0, 4), at: [3, 1, 9]).map(\.length), [1, 2, 1])
+    }
+    func testCleanName() {
+        XCTAssertEqual(cleanName("C995C11F-4242-432F-8E4E-A344FF96A5B8-19.mov"), "19.mov")
+        XCTAssertEqual(cleanName("声-1"), "声-1"); XCTAssertEqual(cleanName("C995C11F-4242-432F-8E4E-A344FF96A5B8"), "C995C11F-4242-432F-8E4E-A344FF96A5B8")
+    }
     func testMidiToItems() {
         var t = Track(name: "x")
         t.notes = [Note(beat: 0, length: 1, pitch: 60), Note(beat: 0, length: 1, pitch: 64), Note(beat: 0, length: 2, pitch: 67), Note(beat: 1, length: 1, pitch: 62, velocity: 0.5)]
