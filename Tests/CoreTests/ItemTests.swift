@@ -268,6 +268,31 @@ final class ItemTests: XCTestCase {
         XCTAssertEqual(p.slipped(item(0, 1), by: -1).take.offset, 0); XCTAssertEqual(p.slipped(item(0, 1), by: 9).take.offset, 1.99, accuracy: 1e-9)
         XCTAssertEqual(p.slipped(item(0, 1) { $0.offset = -0.5 }, by: -1).take.offset, -0.5)
     }
+    func testTransient() {
+        func peak(_ x: [Float], _ r: Range<Int>) -> Double { 20 * log10(Double(x[r].map { abs($0) }.max()!)) }
+        func apply(_ x: [Float], _ a: Double, _ s: Double) -> [Float] {
+            var e = Effects(); e.attack = a; e.sustain = s
+            var l = x, r: [Float]? = x; e.apply(&l, &r); XCTAssertEqual(l, r!); return l
+        }
+        // 0.5秒ごとの打撃音
+        var hit = [Float](repeating: 0, count: 48000)
+        for k in 0..<2 { for j in 0..<20000 { hit[2000 + k * 24000 + j] = Float(sin(Double(j) * 0.12) * exp(-Double(j) / 5000)) * 0.2 } }
+        let up = apply(hit, 100, 0), some = apply(hit, 30, 0), down = apply(hit, -100, 0), ring = apply(hit, 0, 100), dry = apply(hit, 0, -100)
+        for s in [2000, 26000] {
+            let on = s..<(s + 400), off = (s + 12000)..<(s + 15000)
+            let a = peak(up, on) - peak(hit, on), b = peak(some, on) - peak(hit, on)
+            print("ATTACK 100%", a, "30%", b)
+            XCTAssertGreaterThan(a, 8); XCTAssertGreaterThan(b, 2); XCTAssertLessThan(b, a / 2)
+            XCTAssertLessThan(peak(down, on) - peak(hit, on), -5)
+            XCTAssertEqual(peak(up, off), peak(hit, off), accuracy: 0.3)        // 余韻には触らない
+            XCTAssertGreaterThan(peak(ring, off) - peak(hit, off), 5); XCTAssertLessThan(peak(dry, off) - peak(hit, off), -5)
+        }
+        for f in [55.0, 220] {      // 伸びている音は変えない
+            let x = tone(1) { _ in f }, y = apply(x, 100, 100)
+            for i in stride(from: 12000, to: 47000, by: 331) { XCTAssertEqual(y[i], x[i], accuracy: 0.02) }
+        }
+        XCTAssertEqual(apply([Float](repeating: 0, count: 100), 100, 100), [Float](repeating: 0, count: 100))
+    }
     func testCleanName() {
         XCTAssertEqual(cleanName("C995C11F-4242-432F-8E4E-A344FF96A5B8-19.mov"), "19.mov")
         XCTAssertEqual(cleanName("声-1"), "声-1"); XCTAssertEqual(cleanName("C995C11F-4242-432F-8E4E-A344FF96A5B8"), "C995C11F-4242-432F-8E4E-A344FF96A5B8")

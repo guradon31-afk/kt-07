@@ -52,6 +52,8 @@ struct Effects: Codable, Equatable {
     var lowCut = 20.0           // Hz（20以下で無効）
     var low = 0.0, mid = 0.0, high = 0.0   // dB
     var midFreq = 1500.0
+    var attack = 0.0            // 出だしの強さ（-100〜100%）
+    var sustain = 0.0           // 余韻の強さ（-100〜100%）
     var comp = false
     var threshold = -18.0, ratio = 3.0, makeup = 0.0
 }

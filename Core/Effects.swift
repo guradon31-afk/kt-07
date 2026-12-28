@@ -34,6 +34,30 @@ struct Biquad {
 }
 
 extension Effects {
+    /// 出だしと余韻だけの音量を変える。音の大小ではなく立ち上がりの速さに反応する
+    private func shapeTransients(_ l: inout [Float], _ r: inout [Float]?) {
+        func k(_ ms: Double) -> Double { exp(-1 / (ms / 1000 * sampleRate)) }
+        let up = k(0.3), drop = k(35), slowUp = k(28), tail = k(450), glide = k(0.4)
+        let holdFor = Int(0.025 * sampleRate), floor = 1e-3
+        var fast = 0.0, slow = 0.0, long = 0.0, held = 0, gain = 0.0
+        for i in l.indices {
+            let x = Double(max(abs(l[i]), r.map { abs($0[i]) } ?? 0))
+            // しばらく値を保つので、低い持続音の揺れを出だしと間違えない
+            if x > fast { fast = x + (fast - x) * up }
+            // 前の山とほぼ同じ高さなら、音が続いているとみなす
+            if x > fast * 0.8 { held = holdFor } else if held > 0 { held -= 1 } else { fast = max(x, fast * drop) }
+            slow = fast > slow ? fast + (slow - fast) * slowUp : fast
+            long = max(fast, long * tail)
+            let f = 20 * log10(fast + floor)
+            let rise = min(18, f - 20 * log10(slow + floor)), fall = min(15, 20 * log10(long + floor) - f)
+            let want = rise * attack / 100 + fall * sustain / 100
+            gain = want + (gain - want) * glide
+            let g = Float(pow(10, gain / 20))
+            l[i] *= g
+            if r != nil { r![i] *= g }
+        }
+    }
+
     func apply(_ l: inout [Float], _ r: inout [Float]?) {
         var f: [Biquad] = []
         if lowCut > 20.5 { f.append(Biquad(.highPass, lowCut)) }
@@ -41,6 +65,7 @@ extension Effects {
         if mid != 0 { f.append(Biquad(.peak, midFreq, db: mid, q: 1)) }
         if high != 0 { f.append(Biquad(.highShelf, 6000, db: high)) }
         for b in f { b.run(&l); if r != nil { b.run(&r!) } }
+        if attack != 0 || sustain != 0 { shapeTransients(&l, &r) }
         guard comp else { return }
         let att = exp(-1 / (0.005 * sampleRate)), rel = exp(-1 / (0.1 * sampleRate))
         var env = 0.0

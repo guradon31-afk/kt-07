@@ -179,6 +179,15 @@ struct EffectsSheet: View {
                 Knob(title: "中音の位置（Hz）", value: editor.bind(id, \.fx.midFreq, 1500), range: 200...6000, format: "%.0f")
                 Knob(title: "高音（dB）", value: editor.bind(id, \.fx.high, 0), range: -18...18)
             }
+            Section {
+                Knob(title: "アタック（%）", value: editor.bind(id, \.fx.attack, 0), range: -100...100, format: "%+.0f")
+                HStack {
+                    ForEach([0.0, 10, 30, 60, 100], id: \.self) { v in
+                        Button(String(format: "%.0f", v)) { editor.editTrack(id) { $0.fx.attack = v } }.buttonStyle(.bordered)
+                    }
+                }
+                Knob(title: "余韻（%）", value: editor.bind(id, \.fx.sustain, 0), range: -100...100, format: "%+.0f")
+            } header: { Text("アタック") } footer: { Text("右へ回すほど、音の出だしだけが強くなります。マイナスにすると柔らかくなります") }
             Section("コンプレッサー") {
                 Toggle("使う", isOn: editor.bind(id, \.fx.comp, false))
                 Knob(title: "かかり始め（dB）", value: editor.bind(id, \.fx.threshold, -18), range: -48...0)
