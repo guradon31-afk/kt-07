@@ -103,3 +103,10 @@ void ks_smear(const float *inL, const float *inR, int inFrames, float *outL, flo
     const float g = b > 0 ? float(std::sqrt(a / inFrames / (b / outFrames))) : 0.f;
     for (int ch = 0; ch < 2; ++ch) for (int i = 0; i < outFrames; ++i) out[ch][i] = sum[ch][W / 2 + i] * g;
 }
+
+#include "third/w1/w1fastlimiter.h"
+void *ks_limiter_new(void) { return new W1FastLimiter(); }
+void ks_limiter_free(void *u) { delete static_cast<W1FastLimiter *>(u); }
+void ks_limiter_reset(void *u) { static_cast<W1FastLimiter *>(u)->reset(); }
+void ks_limiter_set(void *u, double t, double c, double rel, double sr) { static_cast<W1FastLimiter *>(u)->update(t, c, rel, sr); }
+void ks_limiter_run(void *u, float *l, float *r, int n) { static_cast<W1FastLimiter *>(u)->process(l, r, l, r, n); }

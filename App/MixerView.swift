@@ -18,7 +18,10 @@ struct MixerView: View {
             .onChange(of: editor.selected) { _, id in withAnimation { reader.scrollTo(id) } }
         }
         .sheet(isPresented: $masterFX) {
-            Form { ShockSection(shock: Binding(get: { editor.project.shock }, set: { v in editor.edit { $0.shock = v } })) }
+            Form {
+                ShockSection(shock: Binding(get: { editor.project.shock }, set: { v in editor.edit { $0.shock = v } }))
+                PeakSection(peak: Binding(get: { editor.project.peak }, set: { v in editor.edit { $0.peak = v } }))
+            }
                 .presentationDetents([.medium, .large])
         }
         .sheet(item: $fx) { t in EffectsSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }
@@ -27,7 +30,7 @@ struct MixerView: View {
         VStack(spacing: 4) {
             Fader(value: Binding(get: { editor.project.master }, set: { v in editor.edit { $0.master = v } }),
                   level: { editor.player.masterMeter }, active: editor.playing)
-            TrackFlag(text: "FX", label: "マスターのエフェクト", on: !editor.project.shock.isOff, color: .green, width: 52, height: 24) { masterFX = true }
+            TrackFlag(text: "FX", label: "マスターのエフェクト", on: !editor.project.shock.isOff || editor.project.peak.on, color: .green, width: 52, height: 24) { masterFX = true }
             Text("マスター").font(.caption2.bold())
         }
         .frame(width: 70).padding(5).background(Color(white: 0.24), in: .rect(cornerRadius: 6))
@@ -188,6 +191,69 @@ struct ShockSection: View {
     }
 }
 
+struct PeakSection: View {
+    @Binding var peak: Peak
+    var body: some View {
+        Section {
+            Toggle("使う", isOn: $peak.on)
+            if peak.on {
+                Knob(title: "しきい値（dB）", value: $peak.threshold, range: -30...0)
+                Knob(title: "天井（dB）", value: $peak.ceiling, range: -30...0)
+                Knob(title: "戻り（ms）", value: $peak.release, range: 1...1000, format: "%.0f")
+            }
+        } header: { Text("リミッター（W1）") } footer: { Text("しきい値を下げるほど音が大きくなります。まずは-3〜-6dBから") }
+    }
+}
+
+struct ChorusSection: View {
+    @Binding var c: Chorus
+    var body: some View {
+        Section {
+            Toggle("使う", isOn: $c.on)
+            if c.on {
+                Stepper("声の数: \(c.voices)", value: $c.voices, in: 1...6)
+                Knob(title: "コーラスの量（%）", value: $c.wet, range: 0...100, format: "%.0f")
+                Knob(title: "原音の量（%）", value: $c.dry, range: 0...100, format: "%.0f")
+                Knob(title: "音程の揺れ（%）", value: $c.depth, range: 0...100, format: "%.0f")
+                Knob(title: "揺れの速さ（Hz）", value: $c.rate, range: 0.05...8, format: "%.2f")
+                Knob(title: "左右の広がり（%）", value: $c.width, range: 0...100, format: "%.0f")
+                DisclosureGroup("細かい設定") {
+                    Knob(title: "音量の揺れ（%）", value: $c.levelDepth, range: 0...100, format: "%.0f")
+                    Knob(title: "音量の揺れの速さ（Hz）", value: $c.levelRate, range: 0.05...8, format: "%.2f")
+                    Knob(title: "遅れ（ms）", value: $c.preDelay, range: 0...500, format: "%.0f")
+                    Knob(title: "低音カット（Hz）", value: $c.lowCut, range: 20...1000, format: "%.0f")
+                    Knob(title: "高音カット（Hz）", value: $c.highCut, range: 1000...20000, format: "%.0f")
+                }
+            }
+        } header: { Text("コーラス") }
+    }
+}
+
+struct ReverbSection: View {
+    @Binding var r: Reverb
+    var body: some View {
+        Section {
+            Toggle("使う", isOn: $r.on)
+            if r.on {
+                Picker("種類", selection: Binding(get: { r.kind }, set: { r.kind = $0; r.decay = $0.seconds })) { ForEach(Reverb.Kind.allCases) { Text($0.label).tag($0) } }
+                Knob(title: "響きの量（%）", value: $r.wet, range: 0...100, format: "%.0f")
+                Knob(title: "原音の量（%）", value: $r.dry, range: 0...100, format: "%.0f")
+                Knob(title: "響きの長さ（秒）", value: $r.decay, range: 0.1...10)
+                Knob(title: "高音の減り方（%）", value: $r.damping, range: 0...100, format: "%.0f")
+                Knob(title: "響き始めの遅れ（ms）", value: $r.preDelay, range: 0...500, format: "%.0f")
+                DisclosureGroup("細かい設定") {
+                    Knob(title: "遅れのくり返し（%）", value: $r.feedback, range: 0...90, format: "%.0f")
+                    Knob(title: "初期反射（%）", value: $r.early, range: 0...100, format: "%.0f")
+                    Knob(title: "密度（%）", value: $r.diffusion, range: 0...100, format: "%.0f")
+                    Knob(title: "左右の広がり（%）", value: $r.width, range: 0...100, format: "%.0f")
+                    Knob(title: "低音カット（Hz）", value: $r.lowCut, range: 20...1000, format: "%.0f")
+                    Knob(title: "高音カット（Hz）", value: $r.highCut, range: 1000...20000, format: "%.0f")
+                }
+            }
+        } header: { Text("リバーブ") }
+    }
+}
+
 struct EffectsSheet: View {
     let editor: Editor
     let id: UUID
@@ -216,7 +282,10 @@ struct EffectsSheet: View {
                 Knob(title: "強さ（比率）", value: editor.bind(id, \.fx.ratio, 3), range: 1...20)
                 Knob(title: "持ち上げ（dB）", value: editor.bind(id, \.fx.makeup, 0), range: 0...18)
             }
-            Button("元に戻す") { editor.editTrack(id) { $0.fx = Effects() } }
+            ChorusSection(c: editor.bind(id, \.fx.chorus, Chorus()))
+            ReverbSection(r: editor.bind(id, \.fx.reverb, Reverb()))
+            PeakSection(peak: editor.bind(id, \.fx.peak, Peak()))
+            Button("全部元に戻す") { editor.editTrack(id) { $0.fx = Effects() } }
         }
     }
 }

@@ -7,6 +7,12 @@ void ks_stretch(const float *inL, const float *inR, int inFrames, float *outL, f
                 float sampleRate, float pitchFactor, float formantFactor, int keepFormant, float blockSeconds);
 /// 位相をばらして極端に伸ばす。輪郭が溶けて持続音になる
 void ks_smear(const float *inL, const float *inR, int inFrames, float *outL, float *outR, int outFrames);
+/// W1 Limiter。64サンプル遅れる
+void *ks_limiter_new(void);
+void ks_limiter_free(void *unit);
+void ks_limiter_reset(void *unit);
+void ks_limiter_set(void *unit, double threshold, double ceiling, double release, double sampleRate);
+void ks_limiter_run(void *unit, float *l, float *r, int frames);
 #ifdef __cplusplus
 }
 #endif

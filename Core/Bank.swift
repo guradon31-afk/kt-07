@@ -105,19 +105,21 @@ final class Bank {
 }
 
 /// 全トラックを混ぜ、少しずつsinkへ渡す
-func mixdown(_ banks: [Bank], _ gains: [(Float, Float)], master: Float = 1, shock: Shock = Shock(), _ sink: (UnsafePointer<Float>, UnsafePointer<Float>, Int) throws -> Void) rethrows {
+func mixdown(_ banks: [Bank], _ gains: [(Float, Float)], master: Float = 1, shock: Shock = Shock(), peak: Peak = Peak(), _ sink: (UnsafePointer<Float>, UnsafePointer<Float>, Int) throws -> Void) rethrows {
     let on = zip(banks, gains).filter { $0.1.0 > 0 || $0.1.1 > 0 }
     let n = on.map { $0.0.count }.max() ?? 0, B = 8192
     guard n > 0 else { return }
     let l = UnsafeMutablePointer<Float>.allocate(capacity: B), r = UnsafeMutablePointer<Float>.allocate(capacity: B)
     defer { l.deallocate(); r.deallocate() }
-    let lim = Limiter(), chain = ShockChain(shock)
-    var at = 0, skip = Limiter.look                 // リミッターの遅れの分は捨てる
-    while at < n + Limiter.look {
-        let m = min(B, n + Limiter.look - at)
+    let lim = Limiter(), chain = ShockChain(shock), w1 = PeakUnit(peak)
+    let late = Limiter.look + (peak.on ? PeakUnit.latency : 0)
+    var at = 0, skip = late                 // リミッターの遅れの分は捨てる
+    while at < n + late {
+        let m = min(B, n + late - at)
         l.update(repeating: 0, count: m); r.update(repeating: 0, count: m)
         for (b, g) in on { _ = b.mix(l, r, at: at, frames: m, g.0, g.1) }
         chain.process(l, r, m)
+        w1.process(l, r, m)
         for i in 0..<m { l[i] *= master; r[i] *= master; lim.process(&l[i], &r[i]) }
         let s = min(skip, m)
         skip -= s

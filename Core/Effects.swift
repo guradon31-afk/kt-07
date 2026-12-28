@@ -73,8 +73,13 @@ extension Effects {
         if high != 0 { f.append(Biquad(.highShelf, 6000, db: high)) }
         for b in f { b.run(&l); if r != nil { b.run(&r!) } }
         if attack != 0 || sustain != 0 { shapeTransients(&l, &r) }
-        defer { applyShock(&l, &r) }          // 最後に音圧を上げる
-        guard comp else { return }
+        if comp { compress(&l, &r) }
+        chorus.apply(&l, &r)
+        reverb.apply(&l, &r)
+        applyShock(&l, &r)
+        peak.apply(&l, &r)
+    }
+    private func compress(_ l: inout [Float], _ r: inout [Float]?) {
         let att = exp(-1 / (0.005 * sampleRate)), rel = exp(-1 / (0.1 * sampleRate))
         var env = 0.0
         for i in l.indices {

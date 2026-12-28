@@ -55,6 +55,9 @@ struct Effects: Codable, Equatable {
     var attack = 0.0            // 出だしの強さ（-100〜100%）
     var sustain = 0.0           // 余韻の強さ（-100〜100%）
     var shock = Shock()
+    var chorus = Chorus()
+    var reverb = Reverb()
+    var peak = Peak()
     var comp = false
     var threshold = -18.0, ratio = 3.0, makeup = 0.0
 }
@@ -100,6 +103,7 @@ struct Project: Codable, Equatable, Identifiable {
     var tracks: [Track] = []
     var master = 0.0
     var shock = Shock()         // マスターの音圧アップ
+    var peak = Peak()           // マスターのリミッター
     var overlap = Overlap.crossfade
     var timebase = Timebase.position
 
