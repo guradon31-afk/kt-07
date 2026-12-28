@@ -19,7 +19,7 @@ final class OTTTests: XCTestCase {
         XCTAssertEqual(out(600, -10), -30.3 + (25.5 / 66.7) + 5.7, accuracy: 3.2)
         // -55dB → 入力+5.2で-49.8。しきい値-41.8を8dB下回るので、8×(1-1/4.17)上がり、+5.7
         XCTAssertEqual(out(600, -55), -49.8 + 8 * (1 - 1 / 4.17) + 5.7, accuracy: 2)
-        XCTAssertEqual(out(600, -10) { $0.up = 0 } - out(600, -10) { $0.up = 0; $0.mid = -6 }, 6, accuracy: 0.3)
+        XCTAssertEqual(out(600, -10) { $0.up = 0; $0.low = -60; $0.high = -60 } - out(600, -10) { $0.up = 0; $0.low = -60; $0.high = -60; $0.mid = -6 }, 6, accuracy: 0.3)
         XCTAssertGreaterThan(out(600, -10) { $0.down = 0 }, -4); XCTAssertLessThan(out(600, -60) { $0.up = 0 }, -48)
     }
     func testMixAndTime() {
