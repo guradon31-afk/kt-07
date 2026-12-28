@@ -55,11 +55,12 @@ struct Effects: Codable, Equatable {
     var attack = 0.0            // 出だしの強さ（-100〜100%）
     var sustain = 0.0           // 余韻の強さ（-100〜100%）
     var ott = OTT()
-    var loudFirst = false       // 音圧アップとリミッターを、コーラス・リバーブより先にかける
     var shock = Shock()
     var chorus = Chorus()
     var reverb = Reverb()
     var peak = Peak()
+    var max = LoudMax()
+    var order = FX.standard     // かける順番
     var comp = false
     var threshold = -18.0, ratio = 3.0, makeup = 0.0
 }
@@ -107,6 +108,8 @@ struct Project: Codable, Equatable, Identifiable {
     var ott = OTT()             // マスターのOTT
     var shock = Shock()         // マスターの音圧アップ
     var peak = Peak()           // マスターのリミッター
+    var max = LoudMax()
+    var masterOrder = FX.master
     var overlap = Overlap.crossfade
     var timebase = Timebase.position
 
@@ -144,6 +147,10 @@ struct Project: Codable, Equatable, Identifiable {
         return out
     }
 
+    var masterFX: MasterFX {
+        get { MasterFX(ott: ott, shock: shock, peak: peak, max: max, order: masterOrder) }
+        set { ott = newValue.ott; shock = newValue.shock; peak = newValue.peak; max = newValue.max; masterOrder = newValue.order }
+    }
     /// マスター音量。音圧アップの後に掛かる
     var masterGain: Float { Float(pow(10, master / 20)) }
 

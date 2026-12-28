@@ -48,13 +48,13 @@ extension Effects {
         let holdFor = Int(0.025 * sampleRate), floor = 1e-3
         var fast = 0.0, slow = 0.0, long = 0.0, held = 0, gain = 0.0
         for i in l.indices {
-            let x = Double(max(abs(l[i]), r.map { abs($0[i]) } ?? 0))
+            let x = Double(Swift.max(abs(l[i]), r.map { abs($0[i]) } ?? 0))
             // しばらく値を保つので、低い持続音の揺れを出だしと間違えない
             if x > fast { fast = x + (fast - x) * up }
             // 前の山とほぼ同じ高さなら、音が続いているとみなす
-            if x > fast * 0.8 { held = holdFor } else if held > 0 { held -= 1 } else { fast = max(x, fast * drop) }
+            if x > fast * 0.8 { held = holdFor } else if held > 0 { held -= 1 } else { fast = Swift.max(x, fast * drop) }
             slow = fast > slow ? fast + (slow - fast) * slowUp : fast
-            long = max(fast, long * tail)
+            long = Swift.max(fast, long * tail)
             let f = 20 * log10(fast + floor)
             let rise = min(18, f - 20 * log10(slow + floor)), fall = min(15, 20 * log10(long + floor) - f)
             let want = rise * attack / 100 + fall * sustain / 100
@@ -65,28 +65,51 @@ extension Effects {
         }
     }
 
+    func isOn(_ x: FX) -> Bool {
+        switch x {
+        case .eq: return lowCut > 20.5 || low != 0 || mid != 0 || high != 0
+        case .attack: return attack != 0 || sustain != 0
+        case .comp: return comp
+        case .ott: return ott.on
+        case .chorus: return chorus.on
+        case .reverb: return reverb.on
+        case .shock: return !shock.isOff
+        case .peak: return peak.on
+        case .max: return max.on
+        }
+    }
+    var active: Bool { FX.allCases.contains(where: isOn) }
+
     func apply(_ l: inout [Float], _ r: inout [Float]?) {
+        for x in FX.tidy(order, FX.standard) where isOn(x) {
+            switch x {
+            case .eq: equalize(&l, &r)
+            case .attack: shapeTransients(&l, &r)
+            case .comp: compress(&l, &r)
+            case .ott: ott.apply(&l, &r)
+            case .chorus: chorus.apply(&l, &r)
+            case .reverb: reverb.apply(&l, &r)
+            case .shock: applyShock(&l, &r)
+            case .peak: peak.apply(&l, &r)
+            case .max: max.apply(&l, &r)
+            }
+        }
+    }
+    private func equalize(_ l: inout [Float], _ r: inout [Float]?) {
         var f: [Biquad] = []
         if lowCut > 20.5 { f.append(Biquad(.highPass, lowCut)) }
         if low != 0 { f.append(Biquad(.lowShelf, 150, db: low)) }
         if mid != 0 { f.append(Biquad(.peak, midFreq, db: mid, q: 1)) }
         if high != 0 { f.append(Biquad(.highShelf, 6000, db: high)) }
         for b in f { b.run(&l); if r != nil { b.run(&r!) } }
-        if attack != 0 || sustain != 0 { shapeTransients(&l, &r) }
-        if comp { compress(&l, &r) }
-        ott.apply(&l, &r)
-        if loudFirst { applyShock(&l, &r); peak.apply(&l, &r) }
-        chorus.apply(&l, &r)
-        reverb.apply(&l, &r)
-        if !loudFirst { applyShock(&l, &r); peak.apply(&l, &r) }
     }
     private func compress(_ l: inout [Float], _ r: inout [Float]?) {
         let att = exp(-1 / (0.005 * sampleRate)), rel = exp(-1 / (0.1 * sampleRate))
         var env = 0.0
         for i in l.indices {
-            let peak = Double(max(abs(l[i]), r.map { abs($0[i]) } ?? 0))
+            let peak = Double(Swift.max(abs(l[i]), r.map { abs($0[i]) } ?? 0))
             env = peak + (env - peak) * (peak > env ? att : rel)
-            let over = 20 * log10(max(env, 1e-6)) - threshold
+            let over = 20 * log10(Swift.max(env, 1e-6)) - threshold
             let g = Float(pow(10, ((over > 0 ? over * (1 / ratio - 1) : 0) + makeup) / 20))
             l[i] *= g; if r != nil { r![i] *= g }
         }

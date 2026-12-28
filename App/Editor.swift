@@ -307,6 +307,12 @@ final class Editor {
         selected = new.first?.id
         picked = o.clip == nil ? Set(new.flatMap(\.items).map(\.id)) : []
     }
+    /// ハモリのトラックを、元のトラックのすぐ下に作る
+    func addHarmony(_ t: Track, _ plan: HarmonyPlan) {
+        let new = project.harmonies(t, plan)
+        guard !new.isEmpty else { message = "調を推定できませんでした。調を選んでからもう一度試してください"; return }
+        edit { p in if let i = p.tracks.firstIndex(where: { $0.id == t.id }) { p.tracks.insert(contentsOf: new, at: i + 1) } }
+    }
     /// 最大音量が0dBになるようにそろえる
     func normalize(_ ids: Set<UUID>) async {
         busy = true; defer { busy = false }
@@ -340,7 +346,7 @@ final class Editor {
     private func refresh() {
         scanPeaks()
         updateLoop()
-        player.setGains(project.gains(), master: project.masterGain, ott: project.ott, shock: project.shock, peak: project.peak)
+        player.setGains(project.gains(), master: project.masterGain, fx: project.masterFX)
         job?.cancel()
         let p = project, old = cache
         job = Task {
@@ -355,7 +361,7 @@ final class Editor {
                 let ids = p.tracks.map(\.id)
                 // 音量などだけの変更では再生を途切れさせない
                 if next.changed || ids != loaded { player.load(p.tracks.map { next.stems[$0.id]?.stem ?? Bank(Stem()) }); loaded = ids; player.prefetch() }
-                player.setGains(project.gains(), master: project.masterGain, ott: project.ott, shock: project.shock, peak: project.peak)
+                player.setGains(project.gains(), master: project.masterGain, fx: project.masterFX)
             } catch is CancellationError { return } catch { message = error.localizedDescription }
             busy = false
         }
@@ -400,7 +406,7 @@ final class Editor {
                 let safe = p.name.replacingOccurrences(of: "/", with: "-")
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent((safe.isEmpty ? "mix" : safe) + ".wav")
                 let out = try WavWriter(url, frames: frames)
-                try mixdown(banks, gains, master: p.masterGain, ott: p.ott, shock: p.shock, peak: p.peak) { l, r, n in try Task.checkCancellation(); try out.add(l, r, n) }
+                try mixdown(banks, gains, master: p.masterGain, fx: p.masterFX) { l, r, n in try Task.checkCancellation(); try out.add(l, r, n) }
                 try out.close()
                 return url
             }

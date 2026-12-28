@@ -131,6 +131,9 @@ struct VoiceEditor: View {
                 case .pitch:
                     Button("平らにする") { flatten() }
                     Button("揺れを半分") { change { $0.reduceWobble(f0, keep: 0.5) } }
+                    Menu("ハモリ") {
+                        ForEach(HarmonyPlan.Part.allCases) { p in Button(p.label) { harmonize(p.rawValue) } }
+                    }
                     Button("半音上") { nudge(1) }
                     Button("半音下") { nudge(-1) }
                     Toggle("途切れを埋める", isOn: Binding(get: { edit.fill }, set: { v in change { $0.fill = v } })).toggleStyle(.button)
@@ -167,6 +170,15 @@ struct VoiceEditor: View {
             if e.pitch[k] > 0 { e.pitch[k] += Float(d) } else if k < now.count, now[k] > 0 { e.pitch[k] = Float(now[k] + d) }
         } }
     }
+    private func harmonize(_ steps: Int) {
+        guard let k = editor.project.guessKey() ?? sung() else { error = "調を推定できません。先にMIDIを読み込んでください"; return }
+        change { $0.harmonize(f0, key: k, steps: steps) }
+        error = "\(k.label)として合わせました"
+        let v = edit.current(f0).filter { $0 > 0 }
+        if let lo = v.min(), let hi = v.max() { low = (lo + hi) / 2 - max(8, (hi - lo) / 2 + 3); tall = max(16, hi - lo + 6) }
+    }
+    /// MIDIがないときは、歌っている音程から調を推定する
+    private func sung() -> MusicKey? { MusicKey.detect(edit.current(f0).filter { $0 > 0 }.map { (pitch: Int($0.rounded()), weight: 1) }) }
     private func synth() {
         guard let s = source else { return }
         let v = max(0, clip.vowel - clip.start), n = max(0.1, min(30, seconds))

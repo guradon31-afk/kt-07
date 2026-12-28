@@ -187,7 +187,7 @@ extension Project {
     func placed(_ t: Track) -> [Placed] {
         var out = t.items.sorted { $0.beat < $1.beat }.map { i -> Placed in
             let s = seconds(i.beat)
-            return Placed(item: i, start: s, length: max(0, seconds(i.beat + i.length) - s),
+            return Placed(item: i, start: s, length: Swift.max(0, seconds(i.beat + i.length) - s),
                           fadeIn: t.fadeOn ? t.fadeIn : i.fadeIn, fadeOut: t.fadeOn ? t.fadeOut : i.fadeOut)
         }
         for k in out.indices.dropFirst() {
@@ -211,8 +211,8 @@ extension Project {
         else if let m = media.first(where: { $0.id == t.media }) { r = Region(media: m.id, start: 0, length: m.duration) }
         else { return nil }
         if t.section {
-            let s = max(0, min(t.sectionStart, r.length))
-            r.start += s; r.length = max(0, min(t.sectionLength, r.length - s))
+            let s = Swift.max(0, min(t.sectionStart, r.length))
+            r.start += s; r.length = Swift.max(0, min(t.sectionLength, r.length - s))
         }
         return r.length > 0.001 ? r : nil
     }
@@ -250,9 +250,9 @@ extension Project {
     func limits(_ i: Item) -> (start: Double, end: Double) {
         guard !i.loop, let g = region(i.take), i.take.speed > 0 else { return (0, .infinity) }
         let s = seconds(i.beat), end = i.beat + i.length
-        let a = beat(max(0, s - max(0, i.take.offset) / i.take.speed))
-        let b = beat(s + max(0, g.length - i.take.offset) / i.take.speed)
-        return (min(a, i.beat), max(b, end))
+        let a = beat(Swift.max(0, s - Swift.max(0, i.take.offset) / i.take.speed))
+        let b = beat(s + Swift.max(0, g.length - i.take.offset) / i.take.speed)
+        return (min(a, i.beat), Swift.max(b, end))
     }
 
     /// 位置と長さはそのままで、鳴り始める場所を素材の中でずらす（秒、正で後ろへ）
@@ -261,14 +261,14 @@ extension Project {
         var n = i
         let o = i.take.offset + d
         // 素材の外へは出さない。すでに外にあるときは、さらに離れる向きにだけ止める
-        n.take.offset = i.loop ? o : max(min(0, i.take.offset), min(max(g.length - 0.01, i.take.offset), o))
+        n.take.offset = i.loop ? o : Swift.max(min(0, i.take.offset), min(Swift.max(g.length - 0.01, i.take.offset), o))
         return n
     }
 
     /// 端を動かして中身ごと伸縮する。音程は変えない
     func stretched(_ i: Item, start: Double? = nil, end: Double? = nil) -> Item {
         let s0 = i.beat, e0 = i.beat + i.length
-        let s = max(0, min(start ?? s0, e0 - 0.01)), e = max(end ?? e0, s + 0.01)
+        let s = Swift.max(0, min(start ?? s0, e0 - 0.01)), e = Swift.max(end ?? e0, s + 0.01)
         let old = seconds(e0) - seconds(s0), new = seconds(e) - seconds(s)
         guard old > 0, new > 0 else { return i }
         let k = old / new
@@ -291,7 +291,7 @@ extension Project {
         guard let g = region(n.take), n.take.speed > 0 else { return i }
         let sp = n.take.speed, s = seconds(n.beat) - n.take.offset / sp
         // 曲の先頭より前へはみ出す分は、入らないので削ったままにする
-        let start = max(0, s)
+        let start = Swift.max(0, s)
         n.take.offset = (start - s) * sp
         n.beat = beat(start); n.length = beat(s + g.length / sp) - n.beat
         return n.length > 0 ? n : i
@@ -300,13 +300,13 @@ extension Project {
     /// アイテムのfrom〜to拍で鳴っている部分が、元ファイルの何秒から何秒か
     func sourceRange(_ i: Item, _ from: Double, _ to: Double) -> (media: UUID, start: Double, end: Double)? {
         guard let g = region(i.take) else { return nil }
-        let lo = max(from, i.beat), hi = min(to, i.beat + i.length)
+        let lo = Swift.max(from, i.beat), hi = min(to, i.beat + i.length)
         guard hi > lo else { return nil }
         let zero = seconds(i.beat)
         var a = i.take.offset + (seconds(lo) - zero) * i.take.speed
         let len = (seconds(hi) - seconds(lo)) * i.take.speed
         if i.loop { a = a.truncatingRemainder(dividingBy: g.length); if a < 0 { a += g.length } }
-        let s = max(0, a), e = min(g.length, a + len)
+        let s = Swift.max(0, a), e = min(g.length, a + len)
         guard e - s > 0.01 else { return nil }
         return i.take.reverse ? (g.media, g.start + g.length - e, g.start + g.length - s) : (g.media, g.start + s, g.start + e)
     }
@@ -321,7 +321,7 @@ extension Project {
     /// 左端を動かす（中身の位置は変えない）
     func trimmedStart(_ i: Item, to b: Double) -> Item {
         var n = i
-        n.beat = max(0, min(b, i.beat + i.length - 0.01)); n.length = i.beat + i.length - n.beat
+        n.beat = Swift.max(0, min(b, i.beat + i.length - 0.01)); n.length = i.beat + i.length - n.beat
         let sec = seconds(n.beat) - seconds(i.beat)
         for k in n.takes.indices { n.takes[k].offset += sec * n.takes[k].speed }
         return n
@@ -589,7 +589,11 @@ func decodeProject(_ data: Data) throws -> Project {
     p["media"] = fill(p["media"], ["made": false])
     p["tracks"] = fill(p["tracks"], try object(Track(name: ""))).map { t -> [String: Any] in
         var t = t
-        if let fx = t["fx"] as? [String: Any] { t["fx"] = fx.merging(fxBase) { a, _ in a } }
+        if var fx = t["fx"] as? [String: Any] {
+            // 前の版の「音圧アップを先に」を、順番の設定に置き換える
+            if fx["order"] == nil, fx["loudFirst"] as? Bool == true { fx["order"] = FX.voice.map(\.rawValue) }
+            t["fx"] = fx.merging(fxBase) { a, _ in a }
+        }
         t["items"] = fill(t["items"], itemBase).map { i -> [String: Any] in
             var i = i; i["takes"] = fill(i["takes"], takeBase); return i
         }

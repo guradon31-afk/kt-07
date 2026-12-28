@@ -46,6 +46,12 @@ struct ClipsView: View {
                             Text(String(format: "%@  %.2f秒", noteName(Int(c.root.rounded())), c.end - c.start)).foregroundStyle(.secondary)
                         }
                     }.foregroundStyle(.primary)
+                    .swipeActions(edge: .leading) {
+                        Button("複製") { editor.edit { p in
+                            guard let i = p.clips.firstIndex(where: { $0.id == c.id }) else { return }
+                            var n = c; n.id = UUID(); n.name = c.name + " 複製"; p.clips.insert(n, at: i + 1)
+                        } }.tint(.blue)
+                    }
                 }
                 .onDelete { s in
                     editor.edit { p in

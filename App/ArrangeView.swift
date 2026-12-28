@@ -28,6 +28,7 @@ struct ArrangeView: View {
     @State private var cutting: Clip?
     @State private var settings: Track?
     @State private var fx: Track?
+    @State private var harmony: Track?
     @State private var files = false
     @State private var height = 300.0
     @State private var headFrom: Double?
@@ -70,6 +71,7 @@ struct ArrangeView: View {
         .sheet(item: $sheet) { s in ItemSheet(editor: editor, ids: s.ids) }
         .sheet(item: $cutting) { c in ClipEditor(editor: editor, clip: c, auto: true) }
         .sheet(item: $settings) { t in TrackSettings(editor: editor, id: t.id) }
+        .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
         .sheet(item: $fx) { t in EffectsSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }
         .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .audio]) { r in
             guard case .success(let u) = r else { return }
@@ -137,7 +139,7 @@ struct ArrangeView: View {
                     HStack(spacing: 4) {
                         TrackFlag(text: "M", label: "ミュート", on: t.mute, color: .red, width: 27, height: 26) { editor.editTrack(t.id) { $0.mute.toggle() } }
                         TrackFlag(text: "S", label: "ソロ", on: t.solo, color: .yellow, width: 27, height: 26) { editor.editTrack(t.id) { $0.solo.toggle() } }
-                        TrackFlag(text: "FX", label: "エフェクト", on: t.fx != Effects(), color: .green, width: 27, height: 26) { fx = t }
+                        TrackFlag(text: "FX", label: "エフェクト", on: t.fx.active, color: .green, width: 27, height: 26) { fx = t }
                     }
                     VolumeBar(value: editor.bind(t.id, \.volume, 0)).frame(width: 89, height: 18)
                 }
@@ -154,6 +156,7 @@ struct ArrangeView: View {
         }
         .contextMenu {
             Button("トラック設定", systemImage: "gearshape") { settings = t }
+            Button("ハモリを作る", systemImage: "music.note.list") { harmony = t }
             Button("アイテムを全部選択", systemImage: "checkmark.circle") { editor.selected = t.id; editor.picked = Set(t.items.map(\.id)) }
             Button("上へ", systemImage: "arrow.up") { editor.moveTrack(t.id, -1) }
             Button("下へ", systemImage: "arrow.down") { editor.moveTrack(t.id, 1) }

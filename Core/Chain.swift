@@ -1,0 +1,147 @@
+import Foundation
+
+/// 先読みと自動リリースのマキシマイザー
+struct LoudMax: Codable, Equatable {
+    var on = false
+    var threshold = -6.0, output = -0.3     // dB
+    var link = false                        // しきい値と一緒に出力も動かす
+    var isp = true                          // サンプルの間の山も見る
+}
+
+final class MaxUnit {
+    private static let look = 60, taps = 6              // 1.25ms、山の検出に6サンプル
+    private static let line = 128
+    // 0:有効 1:入力倍率 2:出力の上限 3:山の検出
+    private let p = UnsafeMutablePointer<Float>.allocate(capacity: 4)
+    private let dl = UnsafeMutablePointer<Float>.allocate(capacity: line), dr = UnsafeMutablePointer<Float>.allocate(capacity: line)
+    private let sinc = UnsafeMutablePointer<Float>.allocate(capacity: 3 * 12)
+    private let low = UnsafeMutablePointer<Float>.allocate(capacity: look + 2), box = UnsafeMutablePointer<Float>.allocate(capacity: look)
+    private let when = UnsafeMutablePointer<Int>.allocate(capacity: look + 2)
+    private var i = 0, head = 0, tail = 0, sum = 0.0, fast: Float = 1, slowDB = 0.0, slow: Float = 1
+
+    init(_ m: LoudMax = LoudMax()) {
+        p.initialize(repeating: 0, count: 4)
+        for q in 0..<3 { for k in 0..<12 {
+            let t = Double(k - 5) - Double(q + 1) / 4, w = 0.5 + 0.5 * cos(.pi * t / 6.5)
+            sinc[q * 12 + k] = Float(sin(.pi * t) / (.pi * t) * w)
+        } }
+        set(m); reset()
+    }
+    deinit { p.deallocate(); dl.deallocate(); dr.deallocate(); sinc.deallocate(); low.deallocate(); box.deallocate(); when.deallocate() }
+    static func latency(_ m: LoudMax) -> Int { m.on ? look + taps : 0 }
+    func set(_ m: LoudMax) {
+        p[1] = Float(pow(10, -min(0, m.threshold) / 20)); p[2] = Float(pow(10, min(0, m.output) / 20)); p[3] = m.isp ? 1 : 0; p[0] = m.on ? 1 : 0
+    }
+    func reset() {
+        dl.update(repeating: 0, count: Self.line); dr.update(repeating: 0, count: Self.line); box.update(repeating: 1, count: Self.look)
+        low.update(repeating: 1, count: Self.look + 2); when.update(repeating: 0, count: Self.look + 2)
+        i = 0; head = 0; tail = 0; sum = Double(Self.look); fast = 1; slowDB = 0; slow = 1
+    }
+    func process(_ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ n: Int) {
+        guard p[0] > 0 else { return }
+        let drive = p[1], top = p[2], isp = p[3] > 0, M = Self.line - 1, N = Self.look, cap = N + 2
+        let quick = Float(exp(-1 / (0.045 * sampleRate)))
+        let into = 1 - exp(-16 / (0.25 * sampleRate)), back = 1 - exp(-16 / (0.7 * sampleRate))
+        for s in 0..<n {
+            dl[i & M] = l[s] * drive; dr[i & M] = r[s] * drive
+            // 見る位置は6サンプル前。前後の音から、サンプルの間の高さも計算する
+            let c = i - Self.taps
+            var peak: Float = c < 0 ? 0 : max(abs(dl[c & M]), abs(dr[c & M]))
+            if isp, c >= 6, peak > 0.5 {
+                for q in 0..<3 {
+                    var a: Float = 0, b: Float = 0
+                    for k in 0..<12 { let j = (c + k - 5) & M, w = sinc[q * 12 + k]; a += dl[j] * w; b += dr[j] * w }
+                    peak = max(peak, abs(a), abs(b))
+                }
+            }
+            let want: Float = peak > 1 ? 1 / peak : 1
+            while tail > head, low[(tail - 1) % cap] >= want { tail -= 1 }
+            low[tail % cap] = want; when[tail % cap] = i; tail += 1
+            while when[head % cap] < i - N { head += 1 }
+            let held = low[head % cap]
+            // 短い山はすぐ戻し、長くつぶれているときはゆっくり戻す
+            fast = held < fast ? held : held + (fast - held) * quick
+            if i & 15 == 0 {
+                let d = -20 * log10(Double(fast)) * 1.05
+                slowDB += (d - slowDB) * (d > slowDB ? into : back)
+                slow = Float(pow(10, -slowDB / 20))
+            }
+            let g = min(fast, slow), k = i % N
+            sum += Double(g) - Double(box[k]); box[k] = g
+            let gain = Float(sum / Double(N)) * top, o = i - Self.taps - N
+            l[s] = o < 0 ? 0 : max(-top, min(top, dl[o & M] * gain)); r[s] = o < 0 ? 0 : max(-top, min(top, dr[o & M] * gain))
+            i += 1
+        }
+    }
+}
+
+extension LoudMax {
+    func apply(_ l: inout [Float], _ r: inout [Float]?) {
+        guard on, !l.isEmpty else { return }
+        let d = MaxUnit.latency(self), pad = [Float](repeating: 0, count: d), n = l.count + d
+        var a = l + pad, b = (r ?? l) + pad
+        MaxUnit(self).process(&a, &b, n)
+        l = Array(a[d...]); if r != nil { r = Array(b[d...]) }
+    }
+}
+
+// MARK: かける順番
+
+enum FX: String, Codable, CaseIterable, Identifiable {
+    case eq, attack, comp, ott, chorus, reverb, shock, peak, max
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .eq: return "イコライザー"; case .attack: return "アタック"; case .comp: return "コンプレッサー"; case .ott: return "OTT"
+        case .chorus: return "コーラス"; case .reverb: return "リバーブ"; case .shock: return "音圧アップ（ABCD）"
+        case .peak: return "リミッター（W1）"; case .max: return "マキシマイザー（LoudMax型）"
+        }
+    }
+    static let standard: [FX] = [.eq, .attack, .comp, .ott, .chorus, .reverb, .shock, .peak, .max]
+    /// 音圧を上げてから響きを足す。声を前に出すときの並び
+    static let voice: [FX] = [.eq, .attack, .comp, .ott, .shock, .peak, .chorus, .reverb, .max]
+    static let master: [FX] = [.ott, .shock, .peak, .max]
+    /// 重複や抜けを直す。後の版で増えた効果は最後に入る
+    static func tidy(_ a: [FX], _ all: [FX]) -> [FX] {
+        var out: [FX] = []
+        for x in a + all where all.contains(x) && !out.contains(x) { out.append(x) }
+        return out
+    }
+}
+
+extension Array where Element == FX {
+    mutating func shift(_ x: FX, _ by: Int) {
+        guard let i = firstIndex(of: x), indices.contains(i + by) else { return }
+        swapAt(i, i + by)
+    }
+}
+
+/// マスターの設定
+struct MasterFX: Equatable {
+    var ott = OTT(), shock = Shock(), peak = Peak(), max = LoudMax(), order = FX.master
+    var isOn: Bool { ott.on || !shock.isOff || peak.on || max.on }
+    var latency: Int { (peak.on ? PeakUnit.latency : 0) + MaxUnit.latency(max) }
+}
+
+/// マスターの処理。再生と書き出しで共用する
+final class MasterBus {
+    private let ott = OTTUnit(), shock = ShockChain(), peak = PeakUnit(), top = MaxUnit()
+    private let order = UnsafeMutablePointer<Int>.allocate(capacity: 4)
+    init(_ m: MasterFX = MasterFX()) { order.initialize(repeating: 0, count: 4); set(m) }
+    deinit { order.deallocate() }
+    func set(_ m: MasterFX) {
+        ott.set(m.ott); shock.set(m.shock); peak.set(m.peak); top.set(m.max)
+        for (i, x) in FX.tidy(m.order, FX.master).enumerated() { order[i] = FX.master.firstIndex(of: x)! }
+    }
+    func reset() { ott.reset(); shock.reset(); peak.reset(); top.reset() }
+    func process(_ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ n: Int) {
+        for i in 0..<4 {
+            switch order[i] {
+            case 0: ott.process(l, r, n)
+            case 1: shock.process(l, r, n)
+            case 2: peak.process(l, r, n)
+            default: top.process(l, r, n)
+            }
+        }
+    }
+}

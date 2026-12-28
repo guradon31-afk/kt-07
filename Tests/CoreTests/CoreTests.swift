@@ -59,7 +59,7 @@ final class ShockTests: XCTestCase {
     }
     func testMasterChain() {
         let x = sine(440, 0.3), b = Bank(Stem(l: x))
-        func mix(_ m: Float, _ s: Shock) -> [Float] { var o: [Float] = []; mixdown([b], [(1, 1)], master: m, shock: s) { a, _, n in o += UnsafeBufferPointer(start: a, count: n) }; return o }
+        func mix(_ m: Float, _ s: Shock) -> [Float] { var o: [Float] = []; mixdown([b], [(1, 1)], master: m, fx: MasterFX(shock: s)) { a, _, n in o += UnsafeBufferPointer(start: a, count: n) }; return o }
         let loud = mix(1, Shock(kind: .a, amount: 100)), low = mix(0.5, Shock(kind: .a, amount: 100))
         XCTAssertEqual(loud.count, 48000)
         for i in stride(from: 20000, to: 40000, by: 77) { XCTAssertEqual(low[i], loud[i] * 0.5, accuracy: 0.02) }     // 音量は音圧アップの後

@@ -66,7 +66,7 @@ final class SpaceTests: XCTestCase {
         var a = x, b: [Float]? = nil; p.threshold = 0; p.ceiling = 0; p.apply(&a, &b); XCTAssertNil(b)
         for i in stride(from: 0, to: 47000, by: 83) { XCTAssertEqual(a[i], x[i], accuracy: 1e-4) }
         // マスターでも遅れずに出る
-        let bank = Bank(Stem(l: x)); var o: [Float] = []; mixdown([bank], [(1, 1)], peak: p) { c, _, n in o += UnsafeBufferPointer(start: c, count: n) }
+        let bank = Bank(Stem(l: x)); var o: [Float] = []; mixdown([bank], [(1, 1)], fx: MasterFX(peak: p)) { c, _, n in o += UnsafeBufferPointer(start: c, count: n) }
         XCTAssertEqual(o.count, x.count); for i in stride(from: 1000, to: 47000, by: 83) { XCTAssertEqual(o[i], x[i], accuracy: 1e-3) }
     }
     func testChain() {

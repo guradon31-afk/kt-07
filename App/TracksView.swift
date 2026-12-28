@@ -6,6 +6,7 @@ struct TracksView: View {
     let openRoll: () -> Void
     let openArrange: () -> Void
     @State private var converting: Track?
+    @State private var harmony: Track?
     @State private var picking = false
     @State private var song: MidiSong?
     @State private var editing: Track?
@@ -45,10 +46,13 @@ struct TracksView: View {
                                 .foregroundStyle(t.clip == nil && t.mode != .items ? Color.orange : Color.secondary)
                         }
                         Spacer()
-                        Button("設定") { editing = t }.buttonStyle(.bordered)
+                        Menu("設定") {
+                            Button("トラック設定") { editing = t }
+                            Button("ハモリを作る") { harmony = t }
+                            if t.mode != .song, t.mode != .items { Button("アイテム化") { converting = t }.disabled(t.notes.isEmpty) }
+                        }.buttonStyle(.bordered)
                         if t.mode == .items { Button("配置") { editor.selected = t.id; openArrange() }.buttonStyle(.bordered) }
                         else if t.mode != .song {
-                            Button("アイテム化") { converting = t }.buttonStyle(.bordered).disabled(t.notes.isEmpty)
                             Button("編集") { editor.selected = t.id; openRoll() }.buttonStyle(.bordered)
                         }
                     }
@@ -70,6 +74,7 @@ struct TracksView: View {
             if let song { MidiSheet(editor: editor, song: song) }
         }
         .sheet(item: $converting) { t in ConvertSheet(editor: editor, track: t, done: openArrange) }
+        .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
         .sheet(item: $editing) { t in TrackSettings(editor: editor, id: t.id) }
     }
     private func detail(_ t: Track) -> String {

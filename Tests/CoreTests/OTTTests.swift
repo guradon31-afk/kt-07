@@ -38,11 +38,11 @@ final class OTTTests: XCTestCase {
     func testOrderAndMaster() {
         var e = Effects(); e.ott.on = true; e.ott.depth = 30; e.reverb.on = true; e.shock.amount = 80
         let x = tone(0.5) { _ in 220 }
-        func go(_ f: Bool) -> [Float] { e.loudFirst = f; var l = x, r: [Float]? = nil; e.apply(&l, &r); return l }
+        func go(_ f: Bool) -> [Float] { e.order = f ? FX.voice : FX.standard; var l = x, r: [Float]? = nil; e.apply(&l, &r); return l }
         let a = go(false), b = go(true)      // 先に音圧を上げると、響きの残りは控えめになる
         XCTAssertEqual(a.count, b.count); XCTAssertGreaterThan(db(a[48000..<72000]) - db(a[4000..<20000]), db(b[48000..<72000]) - db(b[4000..<20000]) + 2)
         var o = OTT(); o.on = true; let bank = Bank(Stem(l: x)); var y: [Float] = []
-        mixdown([bank], [(1, 1)], ott: o) { p, _, n in y += UnsafeBufferPointer(start: p, count: n) }
+        mixdown([bank], [(1, 1)], fx: MasterFX(ott: o)) { p, _, n in y += UnsafeBufferPointer(start: p, count: n) }
         var l = x, r: [Float]? = nil; o.apply(&l, &r)
         for i in stride(from: 12000, to: 23000, by: 71) where abs(l[i]) < 0.9 { XCTAssertEqual(y[i], l[i], accuracy: 0.05) }
     }
