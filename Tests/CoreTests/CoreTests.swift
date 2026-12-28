@@ -22,6 +22,51 @@ func mixed(_ s: [Stem], _ g: [(Float, Float)]) -> (l: [Float], r: [Float]) {
     return (l, r)
 }
 
+final class ShockTests: XCTestCase {
+    func run(_ x: [Float], _ s: Shock, block: Int = 512) -> [Float] {
+        var l = x, r = x; let c = ShockChain(s); var i = 0
+        l.withUnsafeMutableBufferPointer { a in r.withUnsafeMutableBufferPointer { b in
+            while i < x.count { let n = min(block, x.count - i); c.process(a.baseAddress! + i, b.baseAddress! + i, n); i += n }
+        } }
+        XCTAssertEqual(l, r); return l
+    }
+    func db(_ x: ArraySlice<Float>) -> Double { 10 * log10(x.reduce(0) { $0 + Double($1 * $1) } / Double(x.count) + 1e-15) }
+    func sine(_ f: Double, _ g: Double, _ n: Int = 48000) -> [Float] { (0..<n).map { Float(sin(2 * .pi * f * Double($0) / sampleRate) * g) } }
+    func gain(_ f: Double, _ s: Shock, _ g: Double = 0.05) -> Double { let x = sine(f, g); return db(run(x, s)[24000...]) - db(x[24000...]) }
+
+    func testShock() {
+        let song = zip(zip(sine(80, 0.15), sine(700, 0.1)), sine(6000, 0.03)).enumerated().map { i, v in (v.0.0 + v.0.1 + v.1) * (i % 12000 < 5000 ? 1 : 0.3) }
+        XCTAssertEqual(run(song, Shock()), song)                         // 0%なら何もしない
+        for k in Shock.Kind.allCases {
+            let one = run(song, Shock(kind: k, amount: 100)), two = run(song, Shock(kind: k, amount: 100, stack: 2)), half = run(song, Shock(kind: k, amount: 50))
+            let up = [half, one, two].map { db($0[...]) - db(song[...]) }
+            print("SHOCK", k, "50%", up[0], "100%", up[1], "x2", up[2])
+            XCTAssertGreaterThan(up[1], 6); XCTAssertGreaterThan(up[1], up[0]); XCTAssertGreaterThan(up[0], 2); XCTAssertGreaterThan(up[2], up[1])
+            for y in [one, two] { XCTAssertLessThanOrEqual(y.map { abs($0) }.max()!, 0.99) }
+            XCTAssertEqual(run(song, Shock(kind: k, amount: 100), block: 77), one)    // 区切り方で音が変わらない
+            XCTAssertEqual(run([Float](repeating: 0, count: 5000), Shock(kind: k, amount: 100)).map { abs($0) }.max()!, 0)
+        }
+    }
+    func testCharacter() {
+        let a = Shock(kind: .a, amount: 100), b = Shock(kind: .b, amount: 100), c = Shock(kind: .c, amount: 100)
+        XCTAssertGreaterThan(gain(70, a), gain(800, a) + 3); XCTAssertGreaterThan(gain(9000, a), gain(800, a) + 3)     // Aはドンシャリ
+        XCTAssertGreaterThan(gain(800, b), gain(70, b) + 3); XCTAssertGreaterThan(gain(800, c), gain(70, c) + 3)       // B・Cは真ん中
+        // 混ぜたとき、帯域の境目で音が打ち消されない
+        for f in [120.0, 190, 300, 2000, 3200, 5000] {
+            let x = sine(f, 0.0005), y = run(x, Shock(kind: .d, amount: 1))
+            XCTAssertEqual(db(y[24000...]), db(x[24000...]), accuracy: 1.5, "\(f)")
+        }
+    }
+    func testMasterChain() {
+        let x = sine(440, 0.3), b = Bank(Stem(l: x))
+        func mix(_ m: Float, _ s: Shock) -> [Float] { var o: [Float] = []; mixdown([b], [(1, 1)], master: m, shock: s) { a, _, n in o += UnsafeBufferPointer(start: a, count: n) }; return o }
+        let loud = mix(1, Shock(kind: .a, amount: 100)), low = mix(0.5, Shock(kind: .a, amount: 100))
+        XCTAssertEqual(loud.count, 48000)
+        for i in stride(from: 20000, to: 40000, by: 77) { XCTAssertEqual(low[i], loud[i] * 0.5, accuracy: 0.02) }     // 音量は音圧アップの後
+        let t = Date(); _ = run([Float](repeating: 0.1, count: 480_000), Shock(kind: .a, amount: 100, stack: 3)); print("PERF shock x3, 10s in", Date().timeIntervalSince(t))
+    }
+}
+
 final class CoreTests: XCTestCase {
     func testDetect() {
         for m in [40.0, 52, 57.3, 69, 81] {

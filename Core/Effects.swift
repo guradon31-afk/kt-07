@@ -34,6 +34,13 @@ struct Biquad {
 }
 
 extension Effects {
+    private func applyShock(_ l: inout [Float], _ r: inout [Float]?) {
+        guard !shock.isOff, !l.isEmpty else { return }
+        let c = ShockChain(shock), n = l.count
+        if r != nil { l.withUnsafeMutableBufferPointer { a in r!.withUnsafeMutableBufferPointer { b in c.process(a.baseAddress!, b.baseAddress!, min(n, b.count)) } } }
+        else { var copy = l; l.withUnsafeMutableBufferPointer { a in copy.withUnsafeMutableBufferPointer { b in c.process(a.baseAddress!, b.baseAddress!, n) } } }
+    }
+
     /// 出だしと余韻だけの音量を変える。音の大小ではなく立ち上がりの速さに反応する
     private func shapeTransients(_ l: inout [Float], _ r: inout [Float]?) {
         func k(_ ms: Double) -> Double { exp(-1 / (ms / 1000 * sampleRate)) }
@@ -66,6 +73,7 @@ extension Effects {
         if high != 0 { f.append(Biquad(.highShelf, 6000, db: high)) }
         for b in f { b.run(&l); if r != nil { b.run(&r!) } }
         if attack != 0 || sustain != 0 { shapeTransients(&l, &r) }
+        defer { applyShock(&l, &r) }          // 最後に音圧を上げる
         guard comp else { return }
         let att = exp(-1 / (0.005 * sampleRate)), rel = exp(-1 / (0.1 * sampleRate))
         var env = 0.0

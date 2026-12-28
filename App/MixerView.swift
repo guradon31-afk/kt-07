@@ -6,6 +6,7 @@ func trackColor(_ i: Int) -> Color { Color(hue: (0.56 + Double(i) * 0.618).trunc
 struct MixerView: View {
     let editor: Editor
     @State private var fx: Track?
+    @State private var masterFX = false
     var body: some View {
         ScrollViewReader { reader in
             ScrollView(.horizontal) {
@@ -16,12 +17,17 @@ struct MixerView: View {
             }
             .onChange(of: editor.selected) { _, id in withAnimation { reader.scrollTo(id) } }
         }
+        .sheet(isPresented: $masterFX) {
+            Form { ShockSection(shock: Binding(get: { editor.project.shock }, set: { v in editor.edit { $0.shock = v } })) }
+                .presentationDetents([.medium, .large])
+        }
         .sheet(item: $fx) { t in EffectsSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }
     }
     private var master: some View {
         VStack(spacing: 4) {
             Fader(value: Binding(get: { editor.project.master }, set: { v in editor.edit { $0.master = v } }),
                   level: { editor.player.masterMeter }, active: editor.playing)
+            TrackFlag(text: "FX", label: "マスターのエフェクト", on: !editor.project.shock.isOff, color: .green, width: 52, height: 24) { masterFX = true }
             Text("マスター").font(.caption2.bold())
         }
         .frame(width: 70).padding(5).background(Color(white: 0.24), in: .rect(cornerRadius: 6))
@@ -167,6 +173,21 @@ struct Fader: View {
     }
 }
 
+/// ABCDとノブ1つの音圧アップ
+struct ShockSection: View {
+    @Binding var shock: Shock
+    var body: some View {
+        Section {
+            Picker("種類", selection: $shock.kind) { ForEach(Shock.Kind.allCases) { Text($0.label).tag($0) } }.pickerStyle(.segmented)
+            Knob(title: "強さ（%）", value: $shock.amount, range: 0...100, format: "%.0f")
+            HStack {
+                ForEach([0.0, 25, 50, 100], id: \.self) { v in Button(String(format: "%.0f", v)) { shock.amount = v }.buttonStyle(.bordered) }
+            }
+            Stepper("重ねがけ: \(shock.stack)回", value: $shock.stack, in: 1...ShockChain.most)
+        } header: { Text("音圧アップ") } footer: { Text(shock.kind.label + "：" + shock.kind.note) }
+    }
+}
+
 struct EffectsSheet: View {
     let editor: Editor
     let id: UUID
@@ -188,6 +209,7 @@ struct EffectsSheet: View {
                 }
                 Knob(title: "余韻（%）", value: editor.bind(id, \.fx.sustain, 0), range: -100...100, format: "%+.0f")
             } header: { Text("アタック") } footer: { Text("右へ回すほど、音の出だしだけが強くなります。マイナスにすると柔らかくなります") }
+            ShockSection(shock: editor.bind(id, \.fx.shock, Shock()))
             Section("コンプレッサー") {
                 Toggle("使う", isOn: editor.bind(id, \.fx.comp, false))
                 Knob(title: "かかり始め（dB）", value: editor.bind(id, \.fx.threshold, -18), range: -48...0)

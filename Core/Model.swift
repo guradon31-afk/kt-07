@@ -54,6 +54,7 @@ struct Effects: Codable, Equatable {
     var midFreq = 1500.0
     var attack = 0.0            // 出だしの強さ（-100〜100%）
     var sustain = 0.0           // 余韻の強さ（-100〜100%）
+    var shock = Shock()
     var comp = false
     var threshold = -18.0, ratio = 3.0, makeup = 0.0
 }
@@ -98,6 +99,7 @@ struct Project: Codable, Equatable, Identifiable {
     var clips: [Clip] = []
     var tracks: [Track] = []
     var master = 0.0
+    var shock = Shock()         // マスターの音圧アップ
     var overlap = Overlap.crossfade
     var timebase = Timebase.position
 
@@ -135,12 +137,14 @@ struct Project: Codable, Equatable, Identifiable {
         return out
     }
 
+    /// マスター音量。音圧アップの後に掛かる
+    var masterGain: Float { Float(pow(10, master / 20)) }
+
     func gains() -> [(Float, Float)] {
         let solo = tracks.contains(where: \.solo)
-        let m = pow(10, master / 20)
         return tracks.map { t in
             if t.mute || (solo && !t.solo) { return (0, 0) }
-            let g = pow(10, t.volume / 20) * m
+            let g = pow(10, t.volume / 20)
             // 中央で0dBになるパン
             return (Float(g * min(1, 1 - t.pan)), Float(g * min(1, 1 + t.pan)))
         }

@@ -8,14 +8,17 @@ private final class Shared {
     let position = UnsafeMutablePointer<Int>.allocate(capacity: 1)
     let loop = UnsafeMutablePointer<Int>.allocate(capacity: 2)     // 始まりと終わり。終わりが0なら繰り返さない
     let limiter = Limiter()
+    let shock = ShockChain()
+    let master = UnsafeMutablePointer<Float>.allocate(capacity: 1)
     var stems: [Bank] = []                 // エンジン停止中だけ差し替える
     init() {
         gains.initialize(repeating: 0, count: Self.maxTracks * 2)
         meters.initialize(repeating: 0, count: Self.maxTracks + 1)
         position.initialize(to: 0)
+        master.initialize(to: 1)
         loop.initialize(repeating: 0, count: 2)
     }
-    deinit { gains.deallocate(); meters.deallocate(); position.deallocate(); loop.deallocate() }
+    deinit { gains.deallocate(); meters.deallocate(); position.deallocate(); loop.deallocate(); master.deallocate() }
 
     func render(_ frames: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>) {
         var done = 0
@@ -39,7 +42,9 @@ private final class Shared {
             meters[t] = max(peak * max(gl, gr), meters[t] * 0.85)
         }
         var top: Float = 0
-        for i in 0..<frames { limiter.process(&l[i], &r[i]); top = max(top, abs(l[i]), abs(r[i])) }
+        let m = master.pointee
+        shock.process(l, r, frames)
+        for i in 0..<frames { l[i] *= m; r[i] *= m; limiter.process(&l[i], &r[i]); top = max(top, abs(l[i]), abs(r[i])) }
         meters[Self.maxTracks] = max(top, meters[Self.maxTracks] * 0.85)
         position.pointee = at + frames
     }
@@ -93,7 +98,7 @@ final class Player {
     func meter(_ i: Int) -> Float { i < Shared.maxTracks ? shared.meters[i] : 0 }
     var masterMeter: Float { shared.meters[Shared.maxTracks] }
 
-    func play() throws { shared.limiter.reset(); gate.pointee = true; playing = true
+    func play() throws { shared.limiter.reset(); shared.shock.reset(); gate.pointee = true; playing = true
         do { try start() } catch { stop(); throw error } }
     func stop() {
         gate.pointee = false; playing = false
@@ -115,7 +120,8 @@ final class Player {
             }
         }
     }
-    func setGains(_ g: [(Float, Float)]) {
+    func setGains(_ g: [(Float, Float)], master: Float, shock: Shock) {
+        shared.master.pointee = master; shared.shock.set(shock)
         for (i, v) in g.prefix(Shared.maxTracks).enumerated() { shared.gains[i * 2] = v.0; shared.gains[i * 2 + 1] = v.1 }
     }
     func stopPreview() { audition.stop() }
