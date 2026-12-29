@@ -195,12 +195,14 @@ struct SpotPad: View {
             strip
             HStack(alignment: .top, spacing: 8) {
                 side
+                if easing, let k = segment { curve(k); shapes(k) } else {
                 VStack(spacing: 4) { center }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).id(mode)
                 VStack(spacing: 2) { ForEach(Mode.allCases, id: \.self) { m in pick(m) } }
+                }
             }
         }
         .padding(.horizontal, 8).padding(.top, 4)
-        .sheet(isPresented: $easing) { SpotEase(editor: editor, id: id).presentationDetents([.medium]) }
+        .onChange(of: o.keys.count) { _, n in if n < 2 { easing = false } }
     }
 
     // MARK: コマ送り
@@ -247,12 +249,12 @@ struct SpotPad: View {
     // MARK: 左右のボタン
 
     private var side: some View {
-        let keys = o.keys, t = now, here = keys.first { abs($0.at - t) < 0.02 }, seg = keys.lastIndex { $0.at <= t + 0.02 }
+        let keys = o.keys, t = now, here = keys.first { abs($0.at - t) < 0.02 }
         return VStack(spacing: 6) {
             Button { still(); if let h = here { editor.editObject(id) { $0.removeKey(h.id) } } else { editor.pose(id) { _ in } } } label: { icon(here == nil ? "diamond" : "diamond.fill", .yellow) }
                 .accessibilityLabel(here == nil ? "ここにキーを追加" : "ここのキーを消す")
-            Button { still(); easing = true } label: { icon("point.topleft.down.to.point.bottomright.curvepath", .white) }
-                .disabled(seg.map { $0 >= keys.count - 1 } ?? true).accessibilityLabel("次のキーまでのイージング")
+            Button { still(); easing.toggle() } label: { icon("point.topleft.down.to.point.bottomright.curvepath", easing ? .green : .white) }
+                .disabled(keys.count < 2).accessibilityLabel("次のキーまでのイージング")
             Menu {
                 Picker("◀▶で動く量", selection: $step) { Text("0.1ずつ").tag(0.1); Text("1ずつ").tag(1.0); Text("10ずつ").tag(10.0) }
                 Picker("位置の数え方", selection: $corner) { Text("画面の中央が0").tag(false); Text("左上が0").tag(true) }
@@ -265,6 +267,59 @@ struct SpotPad: View {
     private func icon(_ n: String, _ c: Color) -> some View { Image(systemName: n).font(.system(size: 18)).foregroundStyle(c).frame(width: 36, height: 32).background(Color(white: 0.16), in: .rect(cornerRadius: 7)) }
     private func pick(_ m: Mode) -> some View {
         Button { mode = m } label: { icon(m.icon, mode == m ? .green : .white) }.buttonStyle(.borderless).accessibilityLabel(m.label).accessibilityAddTraits(mode == m ? .isSelected : [])
+    }
+
+    // MARK: イージング
+
+    /// 赤い線がある、キーとキーの間
+    private var segment: Int? {
+        let k = o.keys, t = now
+        return k.count < 2 ? nil : min(k.count - 2, k.lastIndex { $0.at <= t + 0.001 } ?? 0)
+    }
+    private func ease(_ k: Int) -> Binding<Ease> {
+        Binding(get: { let q = o.keys; return q.indices.contains(k) ? q[k].ease : Ease() }, set: { v in
+            editor.editObject(id) { if $0.keys.indices.contains(k) { $0.keys[k].ease = v; $0.keys[k].from = 0; $0.keys[k].to = 1 } }
+        })
+    }
+    private func curve(_ k: Int) -> some View {
+        let e = ease(k), a = o.keys[k].at, b = o.keys[k + 1].at, u = (now - a) / max(1e-9, b - a)
+        return VStack(spacing: 4) {
+            EaseGraph(ease: e, now: u >= 0 && u <= 1 ? u : nil).frame(minHeight: 110, maxHeight: .infinity)
+            if e.wrappedValue.kind != .linear, e.wrappedValue.kind != .curve {
+                Picker("向き", selection: e.side) { ForEach(EaseSide.allCases) { Text($0.label).tag($0) } }.pickerStyle(.segmented)
+            }
+            HStack {
+                Text("キー\(k + 1)→\(k + 2)：\(e.wrappedValue.kind.label)").font(.caption).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                Button("全部に使う") { let v = e.wrappedValue; editor.editObject(id) { for i in $0.keys.indices { $0.keys[i].ease = v; $0.keys[i].from = 0; $0.keys[i].to = 1 } } }.font(.caption).buttonStyle(.bordered)
+            }
+        }
+    }
+    /// 形の見本。押すとその動きになる
+    private func shapes(_ k: Int) -> some View {
+        let e = ease(k), kinds: [EaseKind] = [.curve] + EaseKind.allCases.filter { $0 != .curve }
+        return ScrollView(.vertical, showsIndicators: false) {
+            VStack(spacing: 5) {
+                ForEach(kinds) { x in
+                    let on = e.wrappedValue.kind == x
+                    Button { e.wrappedValue.kind = x } label: {
+                        VStack(spacing: 1) {
+                            Canvas { c, s in
+                                var v = e.wrappedValue; v.kind = x
+                                var p = Path()
+                                for i in 0...30 {
+                                    let t: Double = Double(i) / 30, x: Double = 0.1 + t * 0.8, y: Double = 0.82 - v.at(t) * 0.64
+                                    let q = CGPoint(x: x * Double(s.width), y: y * Double(s.height))
+                                    if i == 0 { p.move(to: q) } else { p.addLine(to: q) }
+                                }
+                                c.stroke(p, with: .color(on ? .green : .white), lineWidth: 2)
+                            }.frame(width: 46, height: 34)
+                            Text(x == .linear ? "一定" : x == .curve ? "自分で" : x.rawValue).font(.system(size: 9)).foregroundStyle(on ? Color.green : Color.secondary)
+                        }.background(Color(white: on ? 0.24 : 0.14), in: .rect(cornerRadius: 7))
+                    }.buttonStyle(.borderless).accessibilityLabel(x.label)
+                }
+            }
+        }.frame(width: 48)
     }
 
     // MARK: 数字
@@ -343,26 +398,5 @@ struct SpotPad: View {
     private func keepLength(_ b: Double) {
         let p = editor.project, sec = p.seconds(o.beat + o.length) - p.seconds(o.beat)
         editor.editObject(id) { $0.beat = b; $0.length = p.beat(p.seconds(b) + sec) - b }
-    }
-}
-
-/// 今のキーから次のキーまでの動き方
-private struct SpotEase: View {
-    let editor: Editor
-    let id: UUID
-    @Environment(\.dismiss) private var dismiss
-    var body: some View {
-        let o = editor.object(id) ?? VisualObject(), t = editor.project.beat(editor.player.seconds) - o.beat, k = o.keys.lastIndex { $0.at <= t + 0.02 }
-        NavigationStack {
-            Form {
-                if let k, k < o.keys.count - 1 {
-                    EasePicker(ease: Binding(get: { let q = editor.object(id)?.keys ?? []; return q.indices.contains(k) ? q[k].ease : Ease() }, set: { v in
-                        editor.editObject(id) { if $0.keys.indices.contains(k) { $0.keys[k].ease = v; $0.keys[k].from = 0; $0.keys[k].to = 1 } }
-                    }))
-                    Button("全部のキーに使う") { let e = o.keys[k].ease; editor.editObject(id) { for i in $0.keys.indices { $0.keys[i].ease = e; $0.keys[i].from = 0; $0.keys[i].to = 1 } } }
-                } else { Text("この後ろにもう1つキーを置くと、動き方を選べます") }
-            }
-            .navigationTitle("次のキーまでの動き方").navigationBarTitleDisplayMode(.inline).toolbar { Button("完了") { dismiss() } }
-        }
     }
 }

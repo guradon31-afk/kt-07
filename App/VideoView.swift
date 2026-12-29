@@ -108,6 +108,8 @@ struct VideoView: View {
     @State private var held: VisualObject?
     @State private var pad = false               // 数字で直す画面を出しているか
     @State private var follow = 0
+    @State private var far = false               // 引いて、画面の外まで見る
+    @State private var knot: (UUID, Spot)?       // なぞっているキーと、動かし始めの場所
     private struct Pick: Identifiable { var id: UUID; var track: Bool }
     private var film: [Track] { editor.project.tracks.filter { editor.project.hasFilm($0) } }
 
@@ -281,11 +283,74 @@ struct VideoView: View {
     private func screen(_ ratio: CGFloat) -> some View {
         ProjectorView(editor: editor, projector: projector)
             .aspectRatio(ratio, contentMode: .fit)
-            .overlay { GeometryReader { g in frame(g.size) } }
-            .clipped()
+            .overlay { if away { Rectangle().strokeBorder(Color.white.opacity(0.5), lineWidth: 2) } }
+            .overlay { GeometryReader { g in ZStack { route(g.size); frame(g.size); knots(g.size) }.frame(width: g.size.width, height: g.size.height) } }
+            .scaleEffect(near)
             .frame(maxWidth: .infinity, maxHeight: 280)
-            .background(Color.black)
+            .background(Color(white: away ? 0.1 : 0))
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                if mode == 0, editor.object(picked) != nil {
+                    Button { withAnimation(.easeOut(duration: 0.2)) { far.toggle() } } label: {
+                        Image(systemName: far ? "plus.magnifyingglass" : "minus.magnifyingglass").frame(width: 36, height: 36).background(.black.opacity(0.55), in: .rect(cornerRadius: 8))
+                    }.padding(6).accessibilityLabel(far ? "元の大きさで見る" : "画面の外まで見る")
+                }
+            }
             .accessibilityLabel("映像のプレビュー")
+    }
+    /// プレビューの表示倍率。引いて見ると、画面の外にはみ出した枠や道も見える
+    private var near: CGFloat { away ? 0.5 : 1 }
+    private var away: Bool { far && mode == 0 && editor.object(picked) != nil }
+
+    /// キーの間を中心が通る道と、キーごとの場所。丸はなぞって動かせる
+    @ViewBuilder private func route(_ size: CGSize) -> some View {
+        let _ = editor.cursor
+        if mode == 0, let o = editor.object(picked) {
+            let path = o.trail()
+            if !path.isEmpty {
+                let now = editor.project.beat(editor.player.seconds) - o.beat, here = spot(o.center(now), size)
+                let line = Path { p in p.addLines(path.map { spot($0, size) }) }
+                // 明るい映像でも暗い映像でも見えるように、黒い縁を付ける
+                line.stroke(Color.black.opacity(0.6), style: StrokeStyle(lineWidth: 5 / near, lineCap: .round)).allowsHitTesting(false)
+                line.stroke(Color.cyan, style: StrokeStyle(lineWidth: 2.5 / near, lineCap: .round, dash: [7 / near, 6 / near])).allowsHitTesting(false)
+                ForEach(o.keys) { k in ghost(o.shown(k.at), size) }
+                if !editor.playing {
+                    ZStack { Circle().stroke(Color.red, lineWidth: 2.5 / near).frame(width: 18 / near, height: 18 / near); Circle().fill(Color.red).frame(width: 5 / near, height: 5 / near) }.position(here).allowsHitTesting(false)
+                }
+            }
+        }
+    }
+    /// キーの丸。枠より手前に置く
+    @ViewBuilder private func knots(_ size: CGSize) -> some View {
+        let _ = editor.cursor
+        if mode == 0, !editor.playing, let o = editor.object(picked), !o.trail().isEmpty {
+            let here = spot(o.center(editor.project.beat(editor.player.seconds) - o.beat), size)
+            ForEach(o.keys) { k in
+                let q = spot(o.center(k.at), size)
+                // 今の場所と重なる丸は、枠の移動を邪魔しないよう出さない
+                if knot?.0 == k.id || hypot(q.x - here.x, q.y - here.y) > 16 / near {
+                    Circle().fill(Color.cyan).overlay { Circle().stroke(Color.black, lineWidth: 1.5 / near) }.frame(width: 15 / near, height: 15 / near)
+                        .padding(12 / near).contentShape(Circle()).position(q)
+                        .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { d in drag(o, k, d.translation, size) }.onEnded { _ in knot = nil })
+                        .accessibilityLabel("キーの場所")
+                }
+            }
+        }
+    }
+    private func drag(_ o: VisualObject, _ k: KeyFrame, _ d: CGSize, _ size: CGSize) {
+        let s = editor.project.video, a = knot?.0 == k.id ? knot!.1 : o.spot(k.at, s)
+        knot = (k.id, a)
+        let f: Double = depth(a.z) * Double(near)
+        let kx: Double = Double(s.width) / Double(size.width) / f, ky: Double = Double(s.height) / Double(size.height) / f
+        let x: Double = Double(d.width) * kx, y: Double = Double(d.height) * ky
+        editor.editObject(o.id) { $0.setSpot(k.at, s) { $0.x = (a.x + x).rounded(); $0.y = (a.y + y).rounded() } }
+    }
+    private func spot(_ q: (x: Double, y: Double), _ size: CGSize) -> CGPoint { CGPoint(x: q.x * Double(size.width), y: q.y * Double(size.height)) }
+    /// そのキーの時刻に占める範囲
+    private func ghost(_ v: TrackVideo, _ size: CGSize) -> some View {
+        let w = v.w * Double(size.width), h = v.h * Double(size.height), c = spot((v.x + v.w / 2, v.y + v.h / 2), size)
+        return Rectangle().stroke(Color.cyan.opacity(0.55), style: StrokeStyle(lineWidth: 1.2 / near, dash: [4 / near, 4 / near]))
+            .frame(width: max(2, w), height: max(2, h)).position(c).allowsHitTesting(false)
     }
     private var shape: TrackVideo? {
         if mode == 0 { return editor.object(picked).map { $0.shown(editor.project.beat(editor.player.seconds) - $0.beat) } }
@@ -327,7 +392,8 @@ struct VideoView: View {
                     Circle().fill(Color.yellow).frame(width: 18, height: 18).padding(13).contentShape(Rectangle())
                         .gesture(DragGesture(coordinateSpace: .global).onChanged { d in
                             let o = hold ?? v; hold = o; if held == nil { held = editor.object(picked) }
-                            let a = (o.w * size.width + d.translation.width) / max(1, o.w * size.width), b = (o.h * size.height + d.translation.height) / max(1, o.h * size.height)
+                            let ow: Double = o.w * Double(size.width), oh: Double = o.h * Double(size.height), z = Double(near)
+                            let a: Double = (ow + Double(d.translation.width) / z) / max(1, ow), b: Double = (oh + Double(d.translation.height) / z) / max(1, oh)
                             grow(max(a, b), size)
                         }.onEnded { _ in hold = nil; held = nil })
                         .accessibilityLabel("大きさを変える")
@@ -335,7 +401,8 @@ struct VideoView: View {
                 .position(x: (v.x + v.w / 2) * size.width, y: (v.y + v.h / 2) * size.height)
                 .gesture(DragGesture(coordinateSpace: .global).onChanged { d in
                     let o = hold ?? v; hold = o
-                    move(snap(o.x + d.translation.width / size.width, o.w), snap(o.y + d.translation.height / size.height, o.h))
+                    let dx: Double = Double(d.translation.width) / Double(near * size.width), dy: Double = Double(d.translation.height) / Double(near * size.height)
+                    move(snap(o.x + dx, o.w), snap(o.y + dy, o.h))
                 }.onEnded { _ in hold = nil })
         }
     }
@@ -804,14 +871,19 @@ struct TrackVideoSheet: View {
 }
 
 /// 緩急のグラフ。「自分で描く」のときは2つの点をなぞって形を変える
-private struct EaseGraph: View {
+struct EaseGraph: View {
     @Binding var ease: Ease
+    var now: Double?                // 今の進み具合
     var body: some View {
         GeometryReader { g in
             let w = g.size.width - 40, h = g.size.height * 0.6, x0 = 20.0, y0 = g.size.height * 0.8
             let at = { (x: Double, y: Double) in CGPoint(x: x0 + x * w, y: y0 - y * h) }
             Path { p in p.addRect(CGRect(x: x0, y: y0 - h, width: w, height: h)) }.stroke(Color.secondary.opacity(0.4))
             Path { p in for i in 0...100 { let t = Double(i) / 100, q = at(t, ease.at(t)); if i == 0 { p.move(to: q) } else { p.addLine(to: q) } } }.stroke(Color.accentColor, lineWidth: 3)
+            if let t = now {
+                Path { p in p.move(to: at(t, -0.1)); p.addLine(to: at(t, 1.1)) }.stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
+                Circle().fill(Color.red).frame(width: 10, height: 10).position(at(t, ease.at(t)))
+            }
             if ease.kind == .curve {
                 Path { p in p.move(to: at(0, 0)); p.addLine(to: at(ease.x1, ease.y1)); p.move(to: at(1, 1)); p.addLine(to: at(ease.x2, ease.y2)) }.stroke(Color.yellow)
                 dot(at(ease.x1, ease.y1)) { q in ease.x1 = max(0, min(1, (q.x - x0) / w)); ease.y1 = max(-0.6, min(1.6, (y0 - q.y) / h)) }

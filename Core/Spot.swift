@@ -49,3 +49,16 @@ extension Project {
     func frame(_ beat: Double) -> Int { Int((seconds(beat) * Double(video.fps)).rounded()) }
     func beat(frame: Int) -> Double { beat(Double(frame) / Double(Swift.max(1, video.fps))) }
 }
+
+extension VisualObject {
+    /// b 拍目に見える中心（画面に対する割合）
+    func center(_ b: Double) -> (x: Double, y: Double) { let v = shown(b); return (v.x + v.w / 2, v.y + v.h / 2) }
+    /// 最初のキーから最後のキーまでに中心が通る道。動かないなら空
+    func trail() -> [(x: Double, y: Double)] {
+        guard keys.count > 1 else { return [] }
+        var out = [center(keys[0].at)]
+        for i in 1..<keys.count { let a = keys[i - 1].at, b = keys[i].at; for k in 1...24 { out.append(center(a + (b - a) * Double(k) / 24)) } }
+        let f = out[0]
+        return out.contains { abs($0.x - f.x) > 0.001 || abs($0.y - f.y) > 0.001 } ? out : []
+    }
+}

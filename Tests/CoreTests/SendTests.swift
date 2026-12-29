@@ -124,6 +124,14 @@ final class SendTests: XCTestCase {
         t.setSpot(0, s) { $0.w *= 2 }; XCTAssertEqual(t.caption.size, was * 2, accuracy: 1e-9); XCTAssertEqual(t.spot(0, s).h, 216, accuracy: 1e-6)
         var p = Project(name: "a"); XCTAssertEqual(p.frame(p.beat(frame: 47)), 47); p.video.fps = 24; XCTAssertEqual(p.frame(p.beat(frame: 101)), 101)
     }
+    func testTrail() {
+        let s = VideoSettings(); var o = VisualObject(name: "a", kind: .shape); o.video.w = 0.2; o.video.h = 0.2; o.video.x = 0.4; o.video.y = 0.4
+        XCTAssertTrue(o.trail().isEmpty); o.addKey(0); o.addKey(4); XCTAssertTrue(o.trail().isEmpty)
+        o.setSpot(4, s) { $0.x = 480; $0.y = -270 }
+        let t = o.trail(); XCTAssertEqual(t.count, 25); XCTAssertEqual(t[0].x, 0.5, accuracy: 1e-9); XCTAssertEqual(t[24].x, 0.75, accuracy: 1e-9); XCTAssertEqual(t[24].y, 0.25, accuracy: 1e-9); XCTAssertEqual(t[12].x, 0.625, accuracy: 1e-9)
+        // 行き過ぎる動きは、道もはみ出す
+        o.keys[0].ease = Ease(kind: .back); XCTAssertGreaterThan(o.trail().map(\.x).max()!, 0.76)
+    }
     func testSkew() {
         // 変換の式が、傾けて回して置いた結果の逆になっている
         var l = Layer(track: UUID(), media: UUID(), time: 0, video: TrackVideo()); l.video.w = 0.5; l.video.h = 0.5; l.video.x = 0.2; l.video.y = 0.1; l.skewX = 30; l.skewY = -12; l.turn = 25; l.scale = 1.3; l.wide = 0.8
