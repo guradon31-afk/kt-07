@@ -6,11 +6,21 @@ final class LyricTests: XCTestCase {
         XCTAssertEqual(Lyric.split("きゃっとー、 カレー・ん\nらいす"), ["きゃ", "っ", "と", "ー", "か", "れ", "ー", "・", "ん", "ら", "い", "す"])
         var t = Track(name: "m", notes: (0..<5).map { Note(beat: Double($0), length: 1, pitch: 60 + $0) }); t.notes.append(Note(beat: 1, length: 1, pitch: 40)); t.notes.shuffle()
         XCTAssertEqual(t.setLyrics("いっぱいー"), -1); XCTAssertEqual(t.melody.map { t.notes[$0].lyric }, ["いっ", "ぱ", "い", "ー", nil]); XCTAssertNil(t.notes.first { $0.pitch == 40 }!.lyric)
-        XCTAssertEqual(t.setLyrics("いっぱいー", stopTakesNote: true), 0); XCTAssertEqual(t.lyrics, "いっぱいー")
+        XCTAssertEqual(t.setLyrics("いっぱいー", stopTakesNote: true), 0); XCTAssertEqual(t.lyrics(), "いっぱいー")
         t.shiftLyrics(1, later: true); XCTAssertEqual(t.melody.map { t.notes[$0].lyric }, ["い", nil, "っ", "ぱ", "い"]); t.shiftLyrics(1, later: false); XCTAssertEqual(t.melody.map { t.notes[$0].lyric }, ["い", "っ", "ぱ", "い", nil])
         func k(_ n: String) -> String? { Clip(name: n, media: UUID(), start: 0, vowel: 0, end: 1).kana }
         XCTAssertEqual(["か", "か2", "カ 12", "きゃ3", "素材1", "かに", "っ", "ん2"].map(k), ["か", "か", "か", "きゃ", nil, nil, nil, "ん"])
         XCTAssertEqual(Lyric.distance("を", "お"), 0); XCTAssertEqual(Lyric.distance("が", "か"), 1); XCTAssertEqual(Lyric.distance("ま", "あ"), 2); XCTAssertNil(Lyric.distance("か", "き")); XCTAssertNil(Lyric.distance("ん", "む"))
+    }
+    func testRange() {
+        var t = Track(name: "m", notes: (0..<6).map { Note(beat: Double($0), length: 1, pitch: 60 + $0) }); t.notes.append(Note(beat: 3, length: 1, pitch: 40))
+        let part = Set([t.notes[2].id, t.notes[3].id]); XCTAssertEqual(t.setLyrics("さくら", only: part), 1); XCTAssertEqual(t.lyrics(), "・・さく")
+        XCTAssertEqual(t.setLyrics("は", only: [t.notes[5].id]), 0); XCTAssertEqual(t.lyrics(), "・・さく・は"); XCTAssertEqual(t.lyrics(part), "さく")
+        // 開いて入れ直しても、位置は変わらない
+        let was = t.lyrics(); t.setLyrics(was); XCTAssertEqual(t.lyrics(), was)
+        // 和音の低い音だけを選んだら、その音が歌う
+        t.setLyrics("ひ", only: [t.notes[6].id]); XCTAssertEqual(t.notes[6].lyric, "ひ"); XCTAssertNil(t.notes[3].lyric); XCTAssertTrue(t.melody.contains(6)); XCTAssertEqual(t.lyrics(), "・・さひ・は")
+        XCTAssertEqual(t.setLyrics("", only: part), -2); XCTAssertEqual(t.lyrics(), "・・・ひ・は")
     }
     /// 子音0.08秒＋母音の、文字と高さの違う声
     func voice(_ f: Double, _ sec: Double, _ amp: Double) -> [Float] {

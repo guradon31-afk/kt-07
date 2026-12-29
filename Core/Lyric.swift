@@ -68,20 +68,29 @@ extension Clip {
 }
 
 extension Track {
-    /// 歌詞を付ける音符。同時に鳴るものは一番高い音だけ
-    var melody: [Int] {
-        var out: [Int] = []
-        for i in notes.indices.sorted(by: { (notes[$0].beat, -notes[$0].pitch) < (notes[$1].beat, -notes[$1].pitch) }) where out.last.map({ notes[i].beat - notes[$0].beat > 0.01 }) ?? true { out.append(i) }
+    /// 歌詞を付ける音符を時刻の順に。同時に鳴るものは、歌詞のある音、なければ一番高い音だけ。only を渡すとその中から選ぶ
+    func melody(_ only: Set<UUID>? = nil) -> [Int] {
+        var out: [Int] = [], head = -Double.infinity
+        for i in notes.indices.filter({ only?.contains(notes[$0].id) ?? true }).sorted(by: { notes[$0].beat < notes[$1].beat }) {
+            if notes[i].beat - head > 0.01 { out.append(i); head = notes[i].beat; continue }
+            let was = notes[out[out.count - 1]], now = notes[i]
+            if (now.lyric != nil ? 1 : 0, now.pitch) > (was.lyric != nil ? 1 : 0, was.pitch) { out[out.count - 1] = i }
+        }
         return out
     }
-    /// 歌詞を頭から1音ずつ割り当てる。「っ」は前の音符に付け、余った分は最後の音符に入れない
+    var melody: [Int] { melody() }
+    /// 歌詞を頭から1音ずつ割り当てる。only を渡すと、その音符だけを書き換える。余った文字の数を返す（負なら音符が余った）
     @discardableResult
-    mutating func setLyrics(_ text: String, stopTakesNote: Bool = false) -> Int {
+    mutating func setLyrics(_ text: String, stopTakesNote: Bool = false, only: Set<UUID>? = nil) -> Int {
         var cells: [String] = []
         for k in Lyric.split(text) { if k == Lyric.stop, !stopTakesNote, let l = cells.last, l != Lyric.rest { cells[cells.count - 1] = l + k } else { cells.append(k) } }
-        let m = melody
-        for i in notes.indices { notes[i].lyric = nil }
-        for (i, c) in zip(m, cells) { notes[i].lyric = c }
+        for i in notes.indices where only?.contains(notes[i].id) ?? true { notes[i].lyric = nil }
+        let m = melody(only)
+        for (i, c) in zip(m, cells) {
+            // 同時に鳴る別の音に付いていた歌詞は外す
+            for k in notes.indices where k != i && abs(notes[k].beat - notes[i].beat) <= 0.01 { notes[k].lyric = nil }
+            notes[i].lyric = c
+        }
         return cells.count - m.count
     }
     /// n 番目の音符から後ろの歌詞を、1つ後ろへずらす（または前へ詰める）
@@ -91,7 +100,12 @@ extension Track {
         if later { l.insert(nil, at: n); l.removeLast() } else { l.remove(at: n); l.append(nil) }
         for (i, v) in zip(m, l) { notes[i].lyric = v }
     }
-    var lyrics: String { melody.compactMap { notes[$0].lyric }.joined() }
+    /// 今の歌詞。間の空いた音符は「・」にして、入れ直しても位置がずれないようにする
+    func lyrics(_ only: Set<UUID>? = nil) -> String {
+        var l = melody(only).map { notes[$0].lyric }
+        while let x = l.last, x == nil { l.removeLast() }
+        return l.map { $0 ?? Lyric.rest }.joined()
+    }
 }
 
 extension Project {

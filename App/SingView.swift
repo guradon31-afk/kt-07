@@ -67,6 +67,43 @@ private struct PowerBar: View {
     }
 }
 
+/// 選んだ音符だけに歌詞を入れる
+struct RangeLyricSheet: View {
+    let editor: Editor
+    let id: UUID
+    let notes: Set<UUID>
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var full = false
+    @FocusState private var typing: Bool
+    @AppStorage("sing.stop") private var stopTakes = false
+    var body: some View {
+        let t = editor.track(id) ?? Track(name: ""), room = t.melody(notes).count
+        var trial = t
+        let extra = trial.setLyrics(text, stopTakesNote: stopTakes, only: notes), cells = room + extra
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("例：さくら", text: $text, axis: .vertical).lineLimit(2...6).autocorrectionDisabled().focused($typing)
+                    LabeledContent("文字と音符の数") { Text("\(cells)文字 / \(room)音符").foregroundStyle(extra == 0 ? Color.green : Color.orange) }
+                    Toggle("「っ」にも音符を1つ使う", isOn: $stopTakes)
+                } footer: {
+                    Text(extra > 0 ? "\(extra)文字多いので、最後の\(extra)文字は入りません" : extra < 0 ? "音符が\(-extra)個余ります。余った音符の歌詞は空になります" : "選んだ音符にちょうど入ります")
+                }
+                Section {
+                    Button("選んだ音符に入れる") { editor.editTrack(id) { $0.setLyrics(text, stopTakesNote: stopTakes, only: notes) }; dismiss() }
+                    Button("選んだ音符の歌詞を消す", role: .destructive) { editor.editTrack(id) { $0.setLyrics("", only: notes) }; dismiss() }
+                } footer: { Text("選んでいない音符の歌詞はそのまま残ります。伸ばす所は「ー」、歌わない音符は「・」です") }
+                Section { Button("この歌詞で声を並べる画面を開く", systemImage: "music.mic") { full = true } }
+            }
+            .navigationTitle("選んだ音符の歌詞").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("閉じる") { dismiss() } }
+            .onAppear { text = t.lyrics(notes); typing = true }
+            .sheet(isPresented: $full) { LyricSheet(editor: editor, id: id) }
+        }
+    }
+}
+
 /// MIDIトラックに歌詞を付けて、切り抜いた声を並べる
 struct LyricSheet: View {
     let editor: Editor
@@ -117,7 +154,7 @@ struct LyricSheet: View {
             }
             .navigationTitle("\(t.name)の歌詞").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }
-            .onAppear { text = t.lyrics }
+            .onAppear { text = t.lyrics() }
             .sheet(item: $fixing) { f in SungSheet(editor: editor, id: f.id) }
             .alert("歌詞", isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } })) { Button("OK") {} } message: { Text(asked ?? "") }
             .confirmationDialog("今のトラックは残して、別のトラックを作りますか？", isPresented: $asNew, titleVisibility: .visible) { Button("作る") { run(remake: false) } }
