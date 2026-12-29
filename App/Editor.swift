@@ -75,7 +75,7 @@ func renderAll(_ p: Project, _ old: RenderCache, keep: (UUID, RenderCache.Entry)
 @MainActor @Observable
 final class Editor {
     private(set) var project: Project
-    private(set) var busy = false
+    var busy = false
     private(set) var playing = false
     var selected: UUID?
     var picked: Set<UUID> = []              // 選択中のアイテム
