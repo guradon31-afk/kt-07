@@ -29,6 +29,7 @@ targets:
         LSSupportsOpeningDocumentsInPlace: true
         ITSAppUsesNonExemptEncryption: false
         NSPhotoLibraryAddUsageDescription: "書き出した動画を写真に保存します"
+        NSSpeechRecognitionUsageDescription: "セリフを1文字ずつに分けるために、iPhoneの中で音声を文字に起こします"
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).work.*"]
     settings:
       base:
@@ -41,7 +42,7 @@ targets:
         OTHER_LDFLAGS: "-lx264"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.17.0"
+        MARKETING_VERSION: "0.18.0"
         CURRENT_PROJECT_VERSION: "2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

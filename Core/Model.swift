@@ -22,6 +22,7 @@ struct Media: Codable, Equatable, Identifiable {
     var made = false            // 加工で作った音（一覧には出さない）
     var still = false           // 画像
     var silent = false          // 音が入っていない
+    var origin: UUID?           // 声だけを抜き出したときの、元の動画
     var hasSound: Bool { !made && !still && !silent }
 }
 

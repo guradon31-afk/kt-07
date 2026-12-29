@@ -227,7 +227,7 @@ extension Project {
     /// 切り出しの範囲を、映像のある元の動画に読み替える
     private func film(_ c: Clip) -> (media: Media, start: Double, end: Double, ratio: Double)? {
         let id = c.raw?.media ?? c.media, a = c.raw?.start ?? c.start, b = c.raw?.end ?? c.end
-        guard let m = media.first(where: { $0.id == id }), m.hasVideo, b > a, c.end > c.start else { return nil }
+        guard let own = media.first(where: { $0.id == id }), let m = own.hasVideo ? own : media.first(where: { $0.id == own.origin }), m.hasVideo, b > a, c.end > c.start else { return nil }
         return (m, a, b, (b - a) / (c.end - c.start))
     }
 

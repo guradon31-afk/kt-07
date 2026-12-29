@@ -20,6 +20,8 @@ struct ClipsView: View {
     @State private var photo: PhotosPickerItem?
     @State private var files = false
     @State private var editing: Clip?
+    @State private var extracting: Media?
+    @State private var spelling: Media?
     var body: some View {
         List {
             Section("読み込む") {
@@ -32,6 +34,10 @@ struct ClipsView: View {
                         Image(systemName: m.hasVideo ? "film" : "music.note")
                         Text(m.name).lineLimit(1)
                         Spacer()
+                        Menu {
+                            Button("ボーカル抽出（声と伴奏に分ける）", systemImage: "waveform.path.ecg") { extracting = m }
+                            Button("五十音に切り抜く", systemImage: "character.book.closed.ja") { spelling = m }
+                        } label: { Image(systemName: "wand.and.stars") }.accessibilityLabel("素材作りの道具")
                         Button("切り出す") {
                             editing = Clip(name: "素材\(editor.project.clips.count + 1)", media: m.id, start: 0, vowel: 0, end: min(1, m.duration))
                         }.buttonStyle(.bordered)
@@ -81,6 +87,8 @@ struct ClipsView: View {
                 } catch { editor.message = "動画を取り出せませんでした: \(error.localizedDescription)" }
             }
         }
+        .sheet(item: $extracting) { m in ExtractSheet(editor: editor, media: m) }
+        .sheet(item: $spelling) { m in KanaSheet(editor: editor, media: m) }
         .sheet(item: $editing) { c in ClipEditor(editor: editor, clip: c) }
     }
 }

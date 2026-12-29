@@ -20,6 +20,8 @@ typedef struct { double bright, contrast, saturation, hue, ty, tu, tv, ku, kv, r
 void kp_paint(kp_image s, const kp_look *k, kp_image d);
 /// 色に透明度を掛けたRGBAを取り込む
 void kp_alpha(const uint8_t *rgba, int stride, kp_image d);
+/// 2つの波形の似ている度合い
+void kv_dot(const float *a, const float *b, int n, float *out);
 void kp_rgba(kp_image s, uint8_t *out, int stride);
 void kp_nv12(kp_image s, uint8_t *y, int ys, uint8_t *uv, int uvs);
 #ifdef __cplusplus

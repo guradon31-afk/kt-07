@@ -25,6 +25,9 @@ final class StageTests: XCTestCase {
         let made = Media(name: "m", file: "made-1.wav", duration: 1, hasVideo: false, made: true); p.media.append(made); p.tracks[0].mode = .tune
         p.clips[0].raw = RawClip(media: p.clips[0].media, start: 10, vowel: 10.1, end: 10.5, root: 60); p.clips[0].media = made.id; p.clips[0].start = 0; p.clips[0].end = 1
         XCTAssertEqual(p.cues(p.tracks[0])[0].source(0.4), 10.2, accuracy: 1e-9)
+        // 抜き出した声から切り出しても、元の動画が映る
+        let voice = Media(name: "声", file: "v.wav", duration: 60, hasVideo: false, origin: p.media[0].id); p.media.append(voice); p.clips[0].raw = nil; p.clips[0].media = voice.id; p.clips[0].start = 20; p.clips[0].end = 21
+        XCTAssertEqual(p.cues(p.tracks[0])[0].media, p.media[0].id); XCTAssertEqual(p.cues(p.tracks[0])[0].source(0.4), 20.4, accuracy: 1e-9)
         p.media[0].hasVideo = false; XCTAssertTrue(p.cues(p.tracks[0]).isEmpty)
         // 映像の設定を変えても音は作り直さない
         var t = p.tracks[0]; t.video.x = 0.5; XCTAssertTrue(t.sameSound(p.tracks[0]))

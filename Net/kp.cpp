@@ -115,6 +115,8 @@ void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const d
     plane(d.v, d.w / 2, d.h / 2, s.v, ha, s.w / 2, s.h / 2, n, bx, cl, opacity, blend, true, a, b);
 }
 
+void kv_dot(const float *a, const float *b, int n, float *o) { float s[8] = {0}; int i = 0; for (; i + 8 <= n; i += 8) for (int k = 0; k < 8; k++) s[k] += a[i + k] * b[i + k]; float t = 0; for (int k = 0; k < 8; k++) t += s[k]; for (; i < n; i++) t += a[i] * b[i]; *o = t; }
+
 void kp_rgba(kp_image s, uint8_t *out, int stride) {
     auto c = [](int v) { return uint8_t(v < 0 ? 0 : v > (255 << 16) + 65535 ? 255 : v >> 16); };
     for (int y = 0; y < s.h; y++) {
