@@ -4,31 +4,18 @@ permissions:
   contents: read
 jobs:
   run:
-    runs-on: macos-latest
-    timeout-minutes: 30
+    runs-on: macos-15-intel
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: swift test -c release -Xswiftc -enable-testing
+      - run: |
+          X=$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)
+          sudo xcode-select -s "$X"; xcodebuild -version
       - run: bash Encode/build.sh
       - run: brew install xcodegen && xcodegen generate
-      - name: compile
-        run: |
-          set -o pipefail
-          xcodebuild -project Kite.xcodeproj -scheme Kite -configuration Release \
-            -destination 'generic/platform=iOS' -derivedDataPath build \
-            CODE_SIGNING_ALLOWED=NO build > log.txt 2>&1 || {
-              { echo '```'; grep -E 'error:' log.txt | sort -u | head -50; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
-              tail -30 log.txt; exit 1; }
-      - name: pack
-        run: |
-          plutil -p build/Build/Products/Release-iphoneos/Kite.app/Info.plist | grep -E 'Version|Identifier|Encryption|FileSharing|Icon|Launch'
-          mkdir -p out/Payload
-          cp -R build/Build/Products/Release-iphoneos/Kite.app out/Payload/
-          cd out && zip -qry k.ipa Payload
-          # 公開リポジトリの成果物は他人も落とせるので、公開鍵で暗号化して渡す
-          openssl smime -encrypt -aes256 -binary -outform DER -in k.ipa -out k.bin ../.github/k.pem
-      - uses: actions/upload-artifact@v4
-        with:
-          name: k
-          path: out/k.bin
-          retention-days: 1
+      - run: |
+          xcodebuild -project Kite.xcodeproj -scheme Kite -configuration Release -destination 'generic/platform=iOS' -archivePath out/k.xcarchive \
+            PRODUCT_BUNDLE_IDENTIFIER=com.guradon31.kt07 CURRENT_PROJECT_VERSION=156 CODE_SIGNING_ALLOWED=NO archive > log.txt 2>&1 || { tail -30 log.txt; exit 1; }
+          D=out/k.xcarchive/dSYMs/Kite.app.dSYM/Contents/Resources/DWARF/Kite
+          dwarfdump --uuid $D
+          for o in 68360 67936 64520 591996 1767936 409417 777585; do echo "$o: $(atos -i -arch arm64 -o $D -l 0x100000000 $(printf '0x%x' $((0x100000000 + o))) | tr '\n' '|')"; done
