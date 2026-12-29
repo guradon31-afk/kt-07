@@ -32,6 +32,14 @@ enum EarFiles {
 /// 時間のかかる結果なので、プロジェクトに残して次に使えるようにする
 struct EarMemo: Codable { var media: UUID; var seconds: Double; var grid: BeatGrid?; var heard: [Heard] }
 
+/// 途中で止まった耳コピ
+struct EarHalf: Codable {
+    var media: UUID, kind: String, groups: [Int], seconds: Double, part: EarPart
+    var done: Double { min(1, Double(part.next) * 5 / max(1, seconds)) }
+    static func url(_ save: URL) -> URL { save.deletingLastPathComponent().appendingPathComponent("half-" + save.lastPathComponent) }
+    static func read(_ save: URL) -> EarHalf? { (try? Data(contentsOf: url(save))).flatMap { try? JSONDecoder().decode(EarHalf.self, from: $0) } }
+}
+
 /// 耳コピの作業。画面を閉じても、アプリを離れても続ける
 @MainActor @Observable
 final class Scribe {
@@ -53,22 +61,20 @@ final class Scribe {
 
     /// 計算中のスレッドから見る、一時停止と中止の印
     final class Gate: @unchecked Sendable {
-        private let lock = NSCondition(); private var stopped = false, held = false, last = Date()
+        private let lock = NSCondition(); private var stopped = false, held = false
         func stop() { lock.withLock { stopped = true; lock.broadcast() } }
         func hold(_ on: Bool) { lock.withLock { held = on; lock.broadcast() } }
         /// 一時停止中はここで待つ。中止なら false
         func pass() -> Bool {
             let go = lock.withLock { while held && !stopped { lock.wait() }; return !stopped }
-            // 裏ではCPUを使いすぎると止められるので、働いた時間の半分ほど休む
-            if go, !Front.active { Thread.sleep(forTimeInterval: min(0.15, max(0, Date().timeIntervalSince(last)) * 0.5)) }
-            last = Date()
+            if go { Pace.shared.rest() }
             return go
         }
     }
 
     func use(_ m: EarMemo, project: UUID) { guard !running else { return }; memo = m; self.project = project }
 
-    func start(_ url: URL, project: UUID, media: UUID, seconds: Double, kind: EarFiles.Kind?, groups: [Int], save: URL) {
+    func start(_ url: URL, project: UUID, media: UUID, seconds: Double, kind: EarFiles.Kind?, groups: [Int], save: URL, resume old: EarHalf? = nil) {
         guard !running, let beatURL = Bundle.main.url(forResource: "beat", withExtension: "bin") else { return }
         running = true; paused = false; error = nil; memo = nil; found = 0; self.project = project; stopped = nil; lost = false
         let gate = Gate(); self.gate = gate
@@ -90,8 +96,11 @@ final class Scribe {
                     enter("音符を聞き取っています"); worked = 0
                     heard = try await Task.detachedValue {
                         let x = try await MediaIO.mono(url, rate: 16_000, seconds: seconds)
-                        let net = try EarNet(EarFiles.url(kind))
-                        return try listen(x, net, groups: groups) { v, n in
+                        let net = try EarNet(EarFiles.url(kind)), half = EarHalf.url(save)
+                        return try listen(x, net, groups: groups, from: old?.part, save: { p in
+                            // 途中で止められたり、アプリごと消されたりしても、ここから続けられる
+                            try? JSONEncoder().encode(EarHalf(media: media, kind: kind.id, groups: groups, seconds: seconds, part: p)).write(to: half, options: .atomic)
+                        }) { v, n in
                             if !gate.pass() { throw CancellationError() }
                             report(first + v * (1 - first), n)
                         }
@@ -99,7 +108,7 @@ final class Scribe {
                     grid?.measure(heard)
                 }
                 let m = EarMemo(media: media, seconds: seconds, grid: grid, heard: heard)
-                if kind != nil { try? JSONEncoder().encode(m).write(to: save, options: .atomic) }
+                if kind != nil { try? JSONEncoder().encode(m).write(to: save, options: .atomic); try? FileManager.default.removeItem(at: EarHalf.url(save)) }
                 memo = m; ok = true; note = "\(heard.count)音を聞き取りました"
             } catch is CancellationError {} catch { self.error = error.localizedDescription; note = "失敗しました" }
             running = false; paused = false; UIApplication.shared.isIdleTimerDisabled = false
@@ -114,7 +123,7 @@ final class Scribe {
         if Front.active { self.lost = true } else { self.paused = true; self.gate.hold(true) }
     } }
     /// アプリに戻ったら自動で続ける
-    func returned() { if paused { resume() } else if running, lost { hand() }; lost = false }
+    func returned() { Quiet.shared.run(); if paused { resume() } else if running, lost { hand() }; lost = false }
     func resume() { guard paused else { return }; paused = false; tick = .now; hand(); gate.hold(false) }
 
     private func enter(_ s: String) { stage = s; tick = .now }
@@ -226,7 +235,10 @@ struct ListenSheet: View {
     }
     private var start: some View {
         Section {
-            Button("耳コピする") { run(true) }.disabled(song == nil || kinds.isEmpty || adding)
+            QuietToggle()
+            let half = media.flatMap { EarHalf.read(memoURL($0)) }
+            if let h = half, kinds.contains(where: { $0.id == h.kind }) { Button("続きから耳コピする（\(Int(h.done * 100))%まで済み）") { run(true, h) }.disabled(song == nil || adding) }
+            Button(half == nil ? "耳コピする" : "最初から耳コピする") { run(true) }.disabled(song == nil || kinds.isEmpty || adding)
             Button("BPMと小節頭だけ調べる") { run(false) }.disabled(song == nil || adding)
             if let id = media, FileManager.default.fileExists(atPath: memoURL(id).path) {
                 Button("前回の耳コピ結果を使う") {
@@ -235,13 +247,13 @@ struct ListenSheet: View {
             }
         }
     }
-    private func run(_ notes: Bool) {
+    private func run(_ notes: Bool, _ half: EarHalf? = nil) {
         guard let s = song else { return }
         if Filmer.shared.running { work.error = "動画の書き出しが終わってから試してください"; return }
         if editor.playing { editor.toggle() }
         reset()
-        work.start(editor.dir.appendingPathComponent(s.file), project: editor.project.id, media: s.id, seconds: seconds, kind: notes ? kinds.first { $0.id == kind } : nil,
-                   groups: groups.sorted(), save: memoURL(s.id))
+        work.start(editor.dir.appendingPathComponent(s.file), project: editor.project.id, media: s.id, seconds: half?.seconds ?? seconds, kind: notes ? kinds.first { $0.id == half?.kind ?? kind } : nil,
+                   groups: half?.groups ?? groups.sorted(), save: memoURL(s.id), resume: half)
     }
     private func reset() { octave = 0; shift = 0; typed = nil; snap = -1 }
 
@@ -257,7 +269,7 @@ struct ListenSheet: View {
             if let s = work.stopped { Text(s).font(.caption).foregroundStyle(.orange) }
             if work.paused { Button("続きから再開") { work.resume() } }
             Button("中止", role: .destructive) { work.cancel() }
-        } footer: { Text(Behind.available ? "この画面を閉じて編集したり、ほかのアプリを使ったりしても続きます。進み具合はロック画面でも見られます。アプリ一覧からKiteを消すと止まります" : "画面を閉じても続きますが、ほかのアプリに切り替えると止まり、戻ると続きから進みます") }
+        } footer: { Text(Behind.available ? "この画面を閉じて編集したり、ほかのアプリを使ったりしても続きます。裏ではゆっくり進みます。途中で止まっても、5秒分ごとに保存しているので続きから再開できます" : "画面を閉じても続きますが、ほかのアプリに切り替えると止まり、戻ると続きから進みます") }
     }
 
     // MARK: 結果

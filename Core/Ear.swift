@@ -43,12 +43,13 @@ enum Sign {
         }
     }
 }
-struct NoteKey: Hashable { var program: Int; var pitch: Int }
+struct NoteKey: Hashable, Codable { var program: Int; var pitch: Int }
 
 /// 記号を音符に直す。区間は5秒ごと
-struct Decoder {
+struct Decoder: Codable {
+    private struct Open: Codable { var key: NoteKey; var at: Double }
     private(set) var notes: [Heard] = []
-    private var open: [(key: NoteKey, at: Double)] = []
+    private var open: [Open] = []
     private var from = 0.0, until: Double?, tick = 0, program: Int?, velocity: Int?
     private var head = true, skip = false, tied: Set<NoteKey> = [], started = false
     var held: [NoteKey] { open.map(\.key) }
@@ -83,7 +84,7 @@ struct Decoder {
             guard let p = program, let v = velocity, t < until ?? .infinity else { return }
             let key = NoteKey(program: p, pitch: s - Sign.pitch)
             if let i = open.firstIndex(where: { $0.key == key }) { add(open.remove(at: i), t) }
-            if v > 0 { open.append((key, t)) }
+            if v > 0 { open.append(Open(key: key, at: t)) }
         default: break
         }
     }
@@ -92,7 +93,7 @@ struct Decoder {
         return notes.sorted { ($0.start, $0.program, $0.pitch) < ($1.start, $1.program, $1.pitch) }
     }
     private mutating func closeAll(_ t: Double) { for o in open { add(o, t) }; open = [] }
-    private mutating func add(_ o: (key: NoteKey, at: Double), _ t: Double) {
+    private mutating func add(_ o: Open, _ t: Double) {
         notes.append(Heard(program: o.key.program, pitch: o.key.pitch, start: o.at, end: max(t, o.at + 0.01)))
     }
 }
@@ -104,11 +105,15 @@ protocol Listener: AnyObject {
     func next(_ signs: [Int]) -> Int       // 続けられないときは負の数
 }
 
-/// 16kHzの音を5秒ずつ聞き取る。step には、終わった割合とここまでの音数を渡す
-func listen(_ pcm: [Float], _ net: Listener, groups: [Int] = [], step: (Double, Int) throws -> Void) throws -> [Heard] {
+/// 途中までの耳コピ。next は次に聞く区間
+struct EarPart: Codable { var next = 0; var state = Decoder() }
+
+/// 16kHzの音を5秒ずつ聞き取る。step には、終わった割合とここまでの音数を渡す。区間が終わるたびに save に途中経過を渡す
+func listen(_ pcm: [Float], _ net: Listener, groups: [Int] = [], from: EarPart? = nil, save: (EarPart) -> Void = { _ in }, step: (Double, Int) throws -> Void) throws -> [Heard] {
     let size = 80_000, count = (pcm.count + size - 1) / size
-    var d = Decoder()
-    for c in 0..<count {
+    var d = from?.state ?? Decoder()
+    for c in min(count, from?.next ?? 0)..<count {
+        if c > 0 { save(EarPart(next: c, state: d)) }
         try step(Double(c) / Double(count), d.notes.count)
         var part = Array(pcm[(c * size)..<min(pcm.count, (c + 1) * size)])
         part += [Float](repeating: 0, count: size - part.count)

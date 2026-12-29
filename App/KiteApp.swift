@@ -5,7 +5,7 @@ import SwiftUI
     var body: some Scene {
         WindowGroup { ProjectList().preferredColorScheme(.dark) }
             .onChange(of: phase) { _, p in
-                Front.active = p != .background
+                Front.active = p != .background; if p == .background { Pace.shared.left() }
                 if p == .active { Scribe.shared.returned(); Filmer.shared.returned() }
             }
     }

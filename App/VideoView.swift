@@ -930,6 +930,7 @@ struct FilmSheet: View {
                     picture(s)
                     press(s)
                     Section {
+                        QuietToggle()
                         Button("MP4を書き出す") { work.start(editor) }.frame(maxWidth: .infinity).disabled(editor.project.objects.isEmpty && !editor.project.tracks.contains { editor.project.hasFilm($0) })
                     } footer: { Text("この画面を閉じても、ほかのアプリに切り替えても続きます") }
                 }

@@ -34,6 +34,11 @@ final class EarTests: XCTestCase {
         let n = try listen([Float](repeating: 0, count: 170_000), f) { _, _ in steps += 1 }
         XCTAssertEqual(f.first, [[1393], [1393, 1135 + 33, 1004 + 40, 1134], [1393, 1134]])
         XCTAssertEqual(n, [Heard(program: 33, pitch: 40, start: 1, end: 7)]); XCTAssertEqual(steps, 3)
+        // 途中で止めても、保存した所から同じ結果になる
+        var part: EarPart?; let g = Fake(); struct Stop: Error {}
+        XCTAssertThrowsError(try listen([Float](repeating: 0, count: 170_000), g, save: { part = $0 }) { v, _ in if v > 0.5 { throw Stop() } })
+        let back = try JSONDecoder().decode(EarPart.self, from: JSONEncoder().encode(part!)); XCTAssertEqual(back.next, 2)
+        let h = Fake(); h.turn = 1; XCTAssertEqual(try listen([Float](repeating: 0, count: 170_000), h, from: back) { _, _ in }, n); XCTAssertEqual(h.first, [[1393, 1134]])
         XCTAssertThrowsError(try listen([0], Fake()) { _, _ in throw CancellationError() })
     }
 
