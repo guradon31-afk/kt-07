@@ -74,8 +74,12 @@ extension Project {
         r.offset += (seconds(b) - seconds(o.beat)) * o.speed
         l.leave.on = false; r.video.motion.on = false
         if !o.keys.isEmpty {
-            var k = o; let i = k.addKey(b - o.beat)
-            l.keys = Array(k.keys[...i]); r.keys = k.keys[i...].map { var n = $0; n.id = UUID(); n.at -= b - o.beat; return n }
+            l.keys = []; r.keys = []
+            for p in Part.allCases where o.has(p) {
+                var k = o; let id = k.keys[k.addKey(b - o.beat, p)].id, mine = k.keys(p), i = mine.firstIndex { $0.id == id }!
+                l.keys += mine[...i]; r.keys += mine[i...].map { var n = $0; n.id = UUID(); n.at -= b - o.beat; return n }
+            }
+            l.keys.sort { $0.at < $1.at }; r.keys.sort { $0.at < $1.at }
         }
         return (l, r)
     }

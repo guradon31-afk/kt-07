@@ -308,11 +308,7 @@ extension Project {
 extension Stage.Row {
     /// 時刻 t（秒）のキーの状態
     func pose(_ t: Double) -> Pose {
-        guard let k = object?.keys, let f = k.first, let l = k.last, times.count == k.count else { return Pose() }
-        if t <= times[0] { return f.pose }
-        if t >= times[times.count - 1] { return l.pose }
-        let i = times.lastIndex { $0 <= t }!
-        return k[i].pose.mix(k[i + 1].pose, k[i].progress((t - times[i]) / max(1e-9, times[i + 1] - times[i])))
+        mixed(object?.keys ?? [], times, t)
     }
 }
 

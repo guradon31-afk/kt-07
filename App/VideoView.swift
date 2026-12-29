@@ -220,7 +220,7 @@ struct VideoView: View {
             }.disabled(o == nil)
             Group {
             Button("設定", systemImage: "slider.horizontal.3") { if let o { detail = Pick(id: o.id, track: false) } }
-            Button("キーを追加", systemImage: "diamond.fill") { if let o { editor.pose(o.id) { _ in } } }
+            Menu("キーを追加", systemImage: "diamond.fill") { ForEach(Part.each) { q in Button(q.label) { if let o { editor.pose(o.id, q) } } } }
             Button("分割", systemImage: "scissors") {
                 guard let o else { return }
                 let b = editor.project.beat(editor.player.seconds)
@@ -313,7 +313,7 @@ struct VideoView: View {
                 // 明るい映像でも暗い映像でも見えるように、黒い縁を付ける
                 line.stroke(Color.black.opacity(0.6), style: StrokeStyle(lineWidth: 5 / near, lineCap: .round)).allowsHitTesting(false)
                 line.stroke(Color.cyan, style: StrokeStyle(lineWidth: 2.5 / near, lineCap: .round, dash: [7 / near, 6 / near])).allowsHitTesting(false)
-                ForEach(o.keys) { k in ghost(o.shown(k.at), size) }
+                ForEach(o.keys(.move)) { k in ghost(o.shown(k.at), size) }
                 if !editor.playing {
                     ZStack { Circle().stroke(Color.red, lineWidth: 2.5 / near).frame(width: 18 / near, height: 18 / near); Circle().fill(Color.red).frame(width: 5 / near, height: 5 / near) }.position(here).allowsHitTesting(false)
                 }
@@ -325,7 +325,7 @@ struct VideoView: View {
         let _ = editor.cursor
         if mode == 0, !editor.playing, let o = editor.object(picked), !o.trail().isEmpty {
             let here = spot(o.center(editor.project.beat(editor.player.seconds) - o.beat), size)
-            ForEach(o.keys) { k in
+            ForEach(o.keys(.move)) { k in
                 let q = spot(o.center(k.at), size)
                 // 今の場所と重なる丸は、枠の移動を邪魔しないよう出さない
                 if knot?.0 == k.id || hypot(q.x - here.x, q.y - here.y) > 16 / near {
@@ -363,7 +363,7 @@ struct VideoView: View {
             guard let o = editor.object(id) else { return }
             if let v = shape {
                 let f = depth(o.spot(editor.project.beat(editor.player.seconds) - o.beat, editor.project.video).z), dx = (x - v.x) / f, dy = (y - v.y) / f
-                if o.keys.isEmpty { editor.editObject(id) { $0.video.x += dx; $0.video.y += dy } } else { editor.pose(id) { $0.x += dx; $0.y += dy } }
+                if !o.has(.move) { editor.editObject(id) { $0.video.x += dx; $0.video.y += dy } } else { editor.pose(id, .move) { $0.x += dx; $0.y += dy } }
             }
         } else { editor.editTrack(id) { $0.video.x = x; $0.video.y = y } }
     }
@@ -371,9 +371,9 @@ struct VideoView: View {
         guard let id = picked else { return }
         if mode == 0 {
             guard let o = held else { return }
-            if !o.keys.isEmpty {
+            if o.has(.size) {
                 let was = o.pose(editor.project.beat(editor.player.seconds) - o.beat).scale
-                editor.pose(id) { $0.scale = max(0.01, min(20, was * k)) }
+                editor.pose(id, .size) { $0.scale = max(0.01, min(20, was * k)) }
                 return
             }
             // 左上を止めて大きさを変える
@@ -693,18 +693,20 @@ private struct KeySection: View {
     let id: UUID
     private var o: VisualObject { editor.object(id) ?? VisualObject() }
     private var now: Double { let _ = editor.cursor; return max(0, min(o.length, editor.project.beat(editor.player.seconds) - o.beat)) }
+    @State private var part = Part.move
     private func bind(_ k: WritableKeyPath<Pose, Double>) -> Binding<Double> {
-        Binding(get: { o.pose(now)[keyPath: k] }, set: { v in editor.pose(id) { $0[keyPath: k] = v } })
+        Binding(get: { o.pose(now)[keyPath: k] }, set: { v in editor.pose(id, part) { $0[keyPath: k] = v } })
     }
     private func go(_ b: Double) { editor.seek(editor.project.seconds(o.beat + b)) }
     var body: some View {
-        let keys = o.keys, t = now, here = keys.firstIndex { abs($0.at - t) < 0.02 }, before = keys.lastIndex { $0.at <= t + 0.02 }
+        let keys = o.keys(part), t = now, here = keys.first { abs($0.at - t) < 0.02 }, before = keys.lastIndex { $0.at <= t + 0.02 }
         Section {
+            Picker("項目", selection: $part) { ForEach(Part.each) { q in Text(o.has(q) ? "\(q.label)（キー\(o.keys(q).count)個）" : q.label).tag(q) } }
             HStack {
                 Button("前へ", systemImage: "chevron.left") { if let k = keys.last(where: { $0.at < t - 0.02 }) { go(k.at) } }.disabled(!keys.contains { $0.at < t - 0.02 })
                 Spacer()
-                if let h = here { Button("ここのキーを消す", systemImage: "diamond.fill") { editor.editObject(id) { $0.removeKey(keys[h].id) } }.tint(.yellow) }
-                else { Button("ここにキーを追加", systemImage: "diamond") { editor.pose(id) { _ in } } }
+                if let h = here { Button("ここのキーを消す", systemImage: "diamond.fill") { editor.editObject(id) { $0.removeKey(h.id) } }.tint(.yellow) }
+                else { Button("ここにキーを追加", systemImage: "diamond") { editor.pose(id, part) } }
                 Spacer()
                 Button("次へ", systemImage: "chevron.right") { if let k = keys.first(where: { $0.at > t + 0.02 }) { go(k.at) } }.disabled(!keys.contains { $0.at > t + 0.02 })
             }.buttonStyle(.bordered).font(.callout)
@@ -712,29 +714,39 @@ private struct KeySection: View {
                 Button("先頭へ") { go(0) }; Spacer(); Text(String(format: "先頭から%.2f拍", t)).font(.caption).monospacedDigit().foregroundStyle(.secondary); Spacer(); Button("終わりへ") { go(o.length) }
             }.buttonStyle(.borderless)
             if !keys.isEmpty {
-                Knob(title: "横の位置", value: bind(\.x), range: -2...2, format: "%.3f")
-                Knob(title: "縦の位置", value: bind(\.y), range: -2...2, format: "%.3f")
-                Knob(title: "拡大率（倍）", value: bind(\.scale), range: 0.01...8, format: "%.2f")
-                Knob(title: "横だけの伸び（倍）", value: bind(\.wide), range: 0.05...5, format: "%.2f")
-                Knob(title: "回転（度）", value: bind(\.turn), range: -1080...1080, format: "%.0f")
-                Knob(title: "奥行き", value: bind(\.z), range: -1000...4000, format: "%.0f")
-                Knob(title: "X傾斜（度）", value: bind(\.skewX), range: -85...85)
-                Knob(title: "Y傾斜（度）", value: bind(\.skewY), range: -85...85)
-                Knob(title: "不透明度", value: bind(\.opacity), range: 0...1, format: "%.2f")
-                Knob(title: "枠の中の寄り（倍）", value: bind(\.zoom), range: 0.2...8, format: "%.2f")
-                Knob(title: "枠の中の左右", value: bind(\.panX), range: -1...1, format: "%.2f")
-                Knob(title: "枠の中の上下", value: bind(\.panY), range: -1...1, format: "%.2f")
-                Knob(title: "ぼかし", value: bind(\.blur), range: 0...0.15, format: "%.3f")
-                Button("全部のキーを消す", role: .destructive) { editor.editObject(id) { $0.keys = [] } }
+                values
+                Button("「\(part.label)」のキーを全部消す", role: .destructive) { editor.editObject(id) { $0.clearKeys(part, at: t) } }
             }
         } header: { Text("キーフレーム") } footer: {
-            Text(keys.isEmpty ? "動かしたい時刻に赤い線を置いて、キーを追加します。2つ以上置くと、その間を動きます" : "赤い線の位置の状態です。値を変えるか、プレビューの黄色い枠を動かすと、その時刻にキーができます")
+            Text(keys.isEmpty ? "項目ごとに別々に動かせます。動かしたい時刻に赤い線を置いて、キーを追加します" : "赤い線の位置の「\(part.label)」です。値を変えると、この項目だけにキーができます")
         }
         if let b = before, b < keys.count - 1 {
-            Section("このキーから次のキーまでの動き方") {
-                EasePicker(ease: Binding(get: { o.keys.indices.contains(b) ? o.keys[b].ease : Ease() }, set: { v in editor.editObject(id) { if $0.keys.indices.contains(b) { $0.keys[b].ease = v; $0.keys[b].from = 0; $0.keys[b].to = 1 } } }))
-                Button("この動き方を全部のキーに使う") { let e = o.keys[b].ease; editor.editObject(id) { for i in $0.keys.indices { $0.keys[i].ease = e; $0.keys[i].from = 0; $0.keys[i].to = 1 } } }
+            Section("「\(part.label)」の、次のキーまでの動き方") {
+                EasePicker(ease: Binding(get: { let q = o.keys(part); return q.indices.contains(b) ? q[b].ease : Ease() }, set: { v in editor.ease(id, part, b, v) }))
+                Button("「\(part.label)」の全部のキーに使う") { editor.ease(id, part, nil, keys[b].ease) }
             }
+        }
+    }
+    @ViewBuilder private var values: some View {
+        switch part {
+        case .all: EmptyView()
+        case .move:
+            Knob(title: "横の位置", value: bind(\.x), range: -2...2, format: "%.3f")
+            Knob(title: "縦の位置", value: bind(\.y), range: -2...2, format: "%.3f")
+            Knob(title: "奥行き", value: bind(\.z), range: -1000...4000, format: "%.0f")
+        case .size:
+            Knob(title: "拡大率（倍）", value: bind(\.scale), range: 0.01...8, format: "%.2f")
+            Knob(title: "横だけの伸び（倍）", value: bind(\.wide), range: 0.05...5, format: "%.2f")
+        case .turn: Knob(title: "回転（度）", value: bind(\.turn), range: -1080...1080, format: "%.0f")
+        case .skew:
+            Knob(title: "X傾斜（度）", value: bind(\.skewX), range: -85...85)
+            Knob(title: "Y傾斜（度）", value: bind(\.skewY), range: -85...85)
+        case .clear: Knob(title: "不透明度", value: bind(\.opacity), range: 0...1, format: "%.2f")
+        case .frame:
+            Knob(title: "枠の中の寄り（倍）", value: bind(\.zoom), range: 0.2...8, format: "%.2f")
+            Knob(title: "枠の中の左右", value: bind(\.panX), range: -1...1, format: "%.2f")
+            Knob(title: "枠の中の上下", value: bind(\.panY), range: -1...1, format: "%.2f")
+        case .blur: Knob(title: "ぼかし", value: bind(\.blur), range: 0...0.15, format: "%.3f")
         }
     }
 }

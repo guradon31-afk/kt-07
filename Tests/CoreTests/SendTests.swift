@@ -124,6 +124,42 @@ final class SendTests: XCTestCase {
         t.setSpot(0, s) { $0.w *= 2 }; XCTAssertEqual(t.caption.size, was * 2, accuracy: 1e-9); XCTAssertEqual(t.spot(0, s).h, 216, accuracy: 1e-6)
         var p = Project(name: "a"); XCTAssertEqual(p.frame(p.beat(frame: 47)), 47); p.video.fps = 24; XCTAssertEqual(p.frame(p.beat(frame: 101)), 101)
     }
+    func testPartsAreSeparate() throws {
+        let s = VideoSettings(); var o = VisualObject(name: "a", kind: .shape, length: 8); o.video.w = 0.2; o.video.h = 0.2; o.video.x = 0.4; o.video.y = 0.4
+        o.addKey(0, .move); o.setSpot(4, s) { $0.x = 100 }
+        // 位置だけにキーがある間、大きさと回転は全体に効く
+        o.setSpot(4, s) { $0.w = 800; $0.turn = 30 }
+        XCTAssertEqual(o.keys.count, 2); XCTAssertEqual(o.spot(0, s).w, 800, accuracy: 1e-6); XCTAssertEqual(o.spot(0, s).turn, 30); XCTAssertEqual(o.spot(0, s).x, 0, accuracy: 1e-6); XCTAssertEqual(o.spot(4, s).x, 100, accuracy: 1e-6)
+        // 回転のキーは、位置の動きにも緩急にも影響しない
+        o.keys[0].ease = Ease(kind: .expo); let before = stride(from: 0.0, through: 8, by: 0.5).map { o.spot($0, s).x }
+        o.addKey(1, .turn); o.setSpot(7, s) { $0.turn = 390 }
+        XCTAssertEqual(o.keys(.turn).map(\.at), [1, 7]); XCTAssertEqual(o.keys(.move).count, 2); XCTAssertEqual(o.spot(4, s).turn, 210, accuracy: 1e-9)
+        XCTAssertEqual(stride(from: 0.0, through: 8, by: 0.5).map { o.spot($0, s).x }, before)
+        // 台本側も同じ
+        var p = Project(name: "a"); p.objects = [o]; let st = Stage(p)
+        for b in [0.5, 2, 3.3, 6] { let l = st.layers(p.seconds(b))[0]; XCTAssertEqual(l.turn, o.spot(b, s).turn, accuracy: 1e-6); XCTAssertEqual((l.video.x + l.video.w / 2 + l.dx * l.video.w - 0.5) * 1920, o.spot(b, s).x, accuracy: 1e-6) }
+        // 分けても、それぞれの動きがつながる
+        let (l, r) = p.split(o, at: 3)!
+        for b in [0.5, 2.5] { XCTAssertEqual(l.spot(b, s).x, o.spot(b, s).x, accuracy: 1e-6); XCTAssertEqual(l.spot(b, s).turn, o.spot(b, s).turn, accuracy: 1e-6) }
+        for b in [3.5, 6] { XCTAssertEqual(r.spot(b - 3, s).x, o.spot(b, s).x, accuracy: 1e-6); XCTAssertEqual(r.spot(b - 3, s).turn, o.spot(b, s).turn, accuracy: 1e-6) }
+        // 片方だけ消しても、もう片方は残る。消した項目は今の状態で止まる
+        o.clearKeys(.turn, at: 4); XCTAssertEqual(o.keys(.move).count, 2); XCTAssertFalse(o.has(.turn)); XCTAssertEqual(o.spot(0, s).turn, 210, accuracy: 1e-9)
+        for k in o.keys(.move).reversed() { o.removeKey(k.id) }; XCTAssertTrue(o.keys.isEmpty); XCTAssertEqual(o.spot(5, s).x, 0, accuracy: 1e-6)
+    }
+    func testOldKeysSplit() throws {
+        let s = VideoSettings(); var o = VisualObject(name: "a", kind: .shape, length: 8); o.video.w = 0.2; o.video.h = 0.3; o.video.x = 0.1; o.video.y = 0.4
+        o.keys = [KeyFrame(at: 1, pose: Pose(x: 0.1, scale: 2, turn: 10, opacity: 0.5), ease: Ease(kind: .back)), KeyFrame(at: 5, pose: Pose(x: 0.4, scale: 2, turn: 90, opacity: 0.5))]
+        var p = Project(name: "a"); p.objects = [o]
+        var j = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]; var os = j["objects"] as! [[String: Any]]; var ks = os[0]["keys"] as! [[String: Any]]
+        for i in ks.indices { ks[i]["part"] = nil }; os[0]["keys"] = ks; j["objects"] = os
+        let n = try decodeProject(JSONSerialization.data(withJSONObject: j)).objects[0]
+        // 動く項目だけがキーになり、見た目は変わらない
+        XCTAssertEqual(Part.allCases.map { n.keys($0).count }, [0, 2, 0, 2, 0, 0, 0, 0])
+        for b in stride(from: 0.0, through: 8, by: 0.4) {
+            let x = n.spot(b, s), y = o.spot(b, s)
+            for (u, v) in [(x.x, y.x), (x.y, y.y), (x.w, y.w), (x.h, y.h), (x.turn, y.turn), (x.opacity, y.opacity)] { XCTAssertEqual(u, v, accuracy: 1e-6) }
+        }
+    }
     func testTrail() {
         let s = VideoSettings(); var o = VisualObject(name: "a", kind: .shape); o.video.w = 0.2; o.video.h = 0.2; o.video.x = 0.4; o.video.y = 0.4
         XCTAssertTrue(o.trail().isEmpty); o.addKey(0); o.addKey(4); XCTAssertTrue(o.trail().isEmpty)

@@ -295,13 +295,19 @@ final class Editor {
             if p.objects[i].kind == .text, p.objects[i].caption != old { Drawing.wrap(&p.objects[i], p.video) }
         }
     }
-    /// 再生位置の状態を変える。キーがなければ作る
-    func pose(_ id: UUID, _ change: (inout Pose) -> Void) {
+    /// 再生位置で、その項目の状態を変える。キーがなければ作る
+    func pose(_ id: UUID, _ part: Part, _ change: (inout Pose) -> Void = { _ in }) {
         let now = project.beat(player.seconds)
         edit { p in
             guard let i = p.objects.firstIndex(where: { $0.id == id }) else { return }
-            let o = p.objects[i], k = p.objects[i].addKey(max(0, min(o.length, now - o.beat)))
+            let o = p.objects[i], k = p.objects[i].addKey(max(0, min(o.length, now - o.beat)), part)
             change(&p.objects[i].keys[k].pose)
+        }
+    }
+    /// 項目の、キーから次のキーまでの動き方。k は項目の中での番号、nil なら全部
+    func ease(_ id: UUID, _ part: Part, _ k: Int?, _ e: Ease) {
+        editObject(id) { o in
+            for (n, i) in o.keys.indices.filter({ o.keys[$0].part == part }).enumerated() where k == nil || n == k { o.keys[i].ease = e; o.keys[i].from = 0; o.keys[i].to = 1 }
         }
     }
     func item(_ id: UUID?) -> Item? { project.tracks.lazy.flatMap(\.items).first { $0.id == id } }

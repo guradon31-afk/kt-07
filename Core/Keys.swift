@@ -16,9 +16,28 @@ struct Pose: Codable, Equatable {
                     z: m(z, o.z), skewX: m(skewX, o.skewX), skewY: m(skewY, o.skewY))
     }
 }
+/// キーを別々に打てる項目。all は前の版の、全部をまとめて持つキー
+enum Part: String, Codable, CaseIterable, Identifiable {
+    case all, move, size, turn, skew, clear, frame, blur
+    var id: String { rawValue }
+    static let each: [Part] = [.move, .size, .turn, .skew, .clear, .frame, .blur]
+    var label: String {
+        switch self { case .all: return "全部"; case .move: return "位置"; case .size: return "大きさ"; case .turn: return "回転"; case .skew: return "傾斜"; case .clear: return "不透明度"; case .frame: return "枠の中"; case .blur: return "ぼかし" }
+    }
+    private static let fields: [Part: [WritableKeyPath<Pose, Double>]] = [
+        .move: [\.x, \.y, \.z], .size: [\.scale, \.wide], .turn: [\.turn], .skew: [\.skewX, \.skewY], .clear: [\.opacity], .frame: [\.zoom, \.panX, \.panY], .blur: [\.blur],
+    ]
+    var fields: [WritableKeyPath<Pose, Double>] { self == .all ? Part.each.flatMap(\.fields) : Part.fields[self]! }
+}
+extension Pose {
+    /// その項目だけを写す
+    mutating func take(_ p: Part, _ o: Pose) { if p == .all { self = o } else { for f in p.fields { self[keyPath: f] = o[keyPath: f] } } }
+    func only(_ p: Part) -> Pose { var n = Pose(); n.take(p, self); return n }
+}
 struct KeyFrame: Codable, Equatable, Identifiable {
     var id = UUID()
     var at = 0.0                    // 置いたものの先頭からの拍
+    var part = Part.all             // どの項目のキーか。poseのほかの項目は使わない
     var pose = Pose()
     var ease = Ease(kind: .linear)  // 次のキーまでの動き方
     var from = 0.0, to = 1.0        // 途中で分けたとき、動き方のどの部分を使うか
@@ -29,33 +48,65 @@ struct KeyFrame: Codable, Equatable, Identifiable {
         return (ease.at(from + (to - from) * u) - a) / (b - a)
     }
 }
+/// 項目ごとに、時刻 t の状態を求めて合わせる。times は各キーの時刻
+func mixed(_ keys: [KeyFrame], _ times: [Double], _ t: Double) -> Pose {
+    var out = Pose()
+    guard !keys.isEmpty, keys.count == times.count else { return out }
+    for p in Part.allCases {
+        var a: Int?, b: Int?                    // 直前と直後のキー
+        for i in keys.indices where keys[i].part == p { if times[i] <= t { a = i } else { b = i; break } }
+        if let a, let b { out.take(p, keys[a].pose.mix(keys[b].pose, keys[a].progress((t - times[a]) / max(1e-9, times[b] - times[a])))) }
+        else if let i = a ?? b { out.take(p, keys[i].pose) }
+    }
+    return out
+}
 
 extension VisualObject {
     /// 先頭から b 拍目の状態
-    func pose(_ b: Double) -> Pose {
-        guard let f = keys.first, let l = keys.last else { return Pose() }
-        if b <= f.at { return f.pose }
-        if b >= l.at { return l.pose }
-        let i = keys.lastIndex { $0.at <= b }!, k = keys[i], n = keys[i + 1]
-        return k.pose.mix(n.pose, k.progress((b - k.at) / max(1e-9, n.at - k.at)))
-    }
-    /// b 拍目にキーを用意して、その番号を返す。動きは変わらない
+    func pose(_ b: Double) -> Pose { mixed(keys, keys.map(\.at), b) }
+    func keys(_ p: Part) -> [KeyFrame] { keys.filter { $0.part == p } }
+    func has(_ p: Part) -> Bool { keys.contains { $0.part == p } }
+    /// b 拍目に、その項目のキーを用意して番号を返す。動きは変わらない
     @discardableResult
-    mutating func addKey(_ b: Double) -> Int {
-        if let i = keys.firstIndex(where: { abs($0.at - b) < 0.02 }) { return i }
-        var n = KeyFrame(at: b, pose: pose(b))
+    mutating func addKey(_ b: Double, _ p: Part = .all) -> Int {
+        let mine = keys.indices.filter { keys[$0].part == p }
+        if let i = mine.first(where: { abs(keys[$0].at - b) < 0.02 }) { return i }
+        var n = KeyFrame(at: b, part: p, pose: pose(b).only(p))
+        let next = mine.first { keys[$0].at > b }, last = mine.last { keys[$0].at < b }
+        if let l = last, let r = next {
+            let u = (b - keys[l].at) / (keys[r].at - keys[l].at), m = keys[l].from + (keys[l].to - keys[l].from) * u
+            n.ease = keys[l].ease; n.from = m; n.to = keys[l].to; keys[l].to = m
+        } else if let k = last ?? next { n.ease = keys[k].ease }
         let i = keys.firstIndex { $0.at > b } ?? keys.count
-        if i > 0, i < keys.count {
-            let u = (b - keys[i - 1].at) / (keys[i].at - keys[i - 1].at), m = keys[i - 1].from + (keys[i - 1].to - keys[i - 1].from) * u
-            n.ease = keys[i - 1].ease; n.from = m; n.to = keys[i - 1].to; keys[i - 1].to = m
-        } else if i > 0 { n.ease = keys[i - 1].ease } else if let f = keys.first { n.ease = f.ease }
         keys.insert(n, at: i)
         return i
     }
+    /// 消す。項目の最後の1つなら、その状態を元の設定に残す
     mutating func removeKey(_ id: UUID) {
         guard let i = keys.firstIndex(where: { $0.id == id }) else { return }
-        keys.remove(at: i)
-        if i > 0 { keys[i - 1].from = 0; keys[i - 1].to = 1 }
+        let k = keys.remove(at: i)
+        if let l = keys.indices.last(where: { $0 < i && keys[$0].part == k.part }) { keys[l].from = 0; keys[l].to = 1 }
+        if k.part != .all, !has(k.part) { fold(k.part, k.pose) }
+    }
+    /// 項目のキーを全部消し、b 拍目の状態を残す
+    mutating func clearKeys(_ p: Part, at b: Double) {
+        guard has(p) else { return }
+        let now = pose(b); keys.removeAll { $0.part == p }; fold(p, now)
+    }
+    /// 動かない項目を、置いたもの自身の設定に移す
+    private mutating func fold(_ part: Part, _ p: Pose) {
+        switch part {
+        case .all: break
+        case .move: video.x += p.x; video.y += p.y; z += p.z
+        case .size:
+            let cx = video.x + video.w / 2, cy = video.y + video.h / 2
+            video.w *= p.scale * p.wide; video.h *= p.scale; video.x = cx - video.w / 2; video.y = cy - video.h / 2; caption.size *= p.scale
+        case .turn: turn += p.turn
+        case .skew: skewX += p.skewX; skewY += p.skewY
+        case .clear: video.opacity *= p.opacity
+        case .frame: video.zoom *= p.zoom; video.panX = max(-1, min(1, video.panX + p.panX)); video.panY = max(-1, min(1, video.panY + p.panY))
+        case .blur: video.look.blur += p.blur
+        }
     }
     /// b 拍目に画面で見える枠
     func shown(_ b: Double) -> TrackVideo {
@@ -65,8 +116,21 @@ extension VisualObject {
         v.w *= p.scale * p.wide * f; v.h *= p.scale * f; cx -= v.w / 2; cy -= v.h / 2; v.x = cx; v.y = cy
         return v
     }
-    /// 前の版の「移動」をキーに直す
+    /// 前の版の「移動」と、全部をまとめたキーを、項目ごとのキーに直す
     mutating func adopt() {
+        travelToKeys()
+        let old = keys(.all)
+        guard !old.isEmpty else { return }
+        keys.removeAll { $0.part == .all }
+        for p in Part.each where !has(p) {
+            let moves = old.contains { $0.pose.only(p) != old[0].pose.only(p) }
+            // 文字の横だけの伸びは、元の設定では表せない
+            if !moves, !(p == .size && kind == .text && old[0].pose.wide != 1) { fold(p, old[0].pose); continue }
+            for k in old { var n = k; n.id = UUID(); n.part = p; n.pose = k.pose.only(p); keys.append(n) }
+        }
+        keys.sort { $0.at < $1.at }
+    }
+    private mutating func travelToKeys() {
         guard travel.on, keys.isEmpty else { return }
         keys = [KeyFrame(at: 0, ease: travel.ease), KeyFrame(at: length, pose: Pose(x: travel.x, y: travel.y, scale: travel.scale, turn: travel.turn, opacity: travel.opacity), ease: travel.ease)]
         travel = Travel()
