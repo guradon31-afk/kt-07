@@ -72,7 +72,7 @@ struct ArrangeView: View {
         .sheet(item: $cutting) { c in ClipEditor(editor: editor, clip: c) }
         .sheet(item: $settings) { t in TrackSettings(editor: editor, id: t.id) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
-        .sheet(item: $fx) { t in EffectsSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }
+        .sheet(item: $fx) { t in EffectsSheet(fx: editor.bind(t.id, \.fx, Effects())).presentationDetents([.medium, .large]) }
         .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .audio]) { r in
             guard case .success(let u) = r else { return }
             Task { if let m = await editor.addMedia(u) { editor.place(media: m) } }
