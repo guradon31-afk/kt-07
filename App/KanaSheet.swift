@@ -201,13 +201,15 @@ struct KanaSheet: View {
         working = true; stage = "音程を調べて保存しています"
         Task {
             defer { working = false }
-            let roots = (try? await Task.detachedValue { () async throws -> [Double?] in
-                picked.map { p in
+            let heard = (try? await Task.detachedValue { () async throws -> [(Double?, Vocal)] in
+                picked.map { p -> (Double?, Vocal) in
                     let a = max(0, Int(p.start * sampleRate)), b = min(x.count, Int(p.end * sampleRate))
                     let v = max(a, min(b, Int(p.vowel * sampleRate)))
-                    return b - v > 2400 ? analyze(Array(x[v..<b])).root ?? analyze(Array(x[a..<b])).root : analyze(Array(x[a..<b])).root
+                    let root = b - v > 2400 ? analyze(Array(x[v..<b])).root ?? analyze(Array(x[a..<b])).root : analyze(Array(x[a..<b])).root
+                    return (root, weighVoice(Array(x[a..<b]), vowel: Double(v - a) / sampleRate))
                 }
             }) ?? []
+            let roots = heard.map(\.0)
             let known = roots.compactMap { $0 }.sorted(), middle = known.isEmpty ? 60 : known[known.count / 2]
             editor.edit { p in
                 var count: [String: Int] = [:]
@@ -215,7 +217,9 @@ struct KanaSheet: View {
                 for (i, k) in picked.enumerated() {
                     count[k.mora.kana, default: 0] += 1; let n = count[k.mora.kana]!
                     let s = at + k.start, e = at + k.end
-                    p.clips.append(Clip(name: n == 1 ? k.mora.kana : "\(k.mora.kana)\(n)", media: m.id, start: s, vowel: min(e - 0.01, at + k.vowel), end: e, root: (i < roots.count ? roots[i] : nil) ?? middle))
+                    var made = Clip(name: n == 1 ? k.mora.kana : "\(k.mora.kana)\(n)", media: m.id, start: s, vowel: min(e - 0.01, at + k.vowel), end: e, root: (i < roots.count ? roots[i] : nil) ?? middle)
+                    made.vocal = i < heard.count ? heard[i].1 : nil
+                    p.clips.append(made)
                 }
             }
             editor.player.stopPreview(); dismiss()

@@ -21,6 +21,9 @@ struct ItemSheet: View {
         NavigationStack {
             Form {
                 if let i = items.first {
+                    if let g = i.sung, let t = project.tracks.first(where: { $0.items.contains { $0.id == i.id } }) {
+                        Section { NavigationLink { SwapView(editor: editor, track: t.id, first: i.id) } label: { Label("歌詞「\(g.kana)」の音を入れ替える", systemImage: "arrow.left.arrow.right") } }
+                    }
                     source(i)
                     place(i)
                     fades(i)
@@ -56,7 +59,10 @@ struct ItemSheet: View {
     }
 
     private func assign(clip: Clip?, media: Media?) {
+        let p = editor.project
         editor.editItems(ids) { i in
+            // 歌詞から並べた音は、高さと位置を保って替える
+            if i.sung != nil, let clip { i = p.swapped(i, to: clip); return }
             i.take.clip = clip?.id; i.take.media = media?.id
             i.take.name = clip?.name ?? media?.name ?? ""
             if clip == nil { i.take.method = .music; i.take.flatten = false } else if i.take.method == .music { i.take.method = .voice }

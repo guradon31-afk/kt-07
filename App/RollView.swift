@@ -62,6 +62,7 @@ struct RollView: View {
                 Text(noteName(n.pitch)).monospacedDigit()
                 Slider(value: Binding(get: { n.velocity }, set: { v in change(id, n.id) { $0.velocity = v } }), in: 0.05...1)
                 Text("強さ").font(.caption)
+                LyricCell(value: n.lyric ?? "") { v in change(id, n.id) { $0.lyric = v } }.id(n.id).frame(width: 52).textFieldStyle(.roundedBorder).accessibilityLabel("歌詞")
                 Button("削除", systemImage: "trash", role: .destructive) {
                     editor.editTrack(id) { $0.notes.removeAll { $0.id == n.id } }; picked = nil
                 }.labelStyle(.iconOnly)
@@ -178,6 +179,7 @@ struct RollView: View {
             if r.maxX < keyW || r.minX > s.width { continue }
             let path = Path(roundedRect: r.insetBy(dx: 0.5, dy: 1), cornerRadius: 3)
             grid.fill(path, with: .color(n.id == picked ? .orange : .cyan.opacity(0.35 + 0.65 * v.velocity)))
+            if let l = v.lyric, r.width > 9, rowH > 8 { grid.draw(Text(l).font(.system(size: min(13, rowH * 0.85), weight: .bold)).foregroundStyle(.black), at: CGPoint(x: r.minX + 3, y: r.midY), anchor: .leading) }
         }
         // 鍵盤
         var keys = ctx

@@ -516,7 +516,8 @@ struct ArrangeView: View {
             inner.clip(to: Path(r))
             let pitch = i.take.pitch == 0 ? "" : String(format: " %+g", i.take.pitch)
             let rate = abs(i.take.rate - 1) < 0.0005 ? "" : String(format: " ×%.2f", i.take.rate)
-            let name = (i.lock ? "🔒" : "") + (i.isEmpty ? "空" : i.take.name) + pitch + rate
+            let mark = (i.lock ? "🔒" : "") + (i.sung?.weak == true ? "⚠️" : "")
+            let name = mark + (i.isEmpty ? "空" : "") + (i.isEmpty && i.sung == nil ? "" : i.take.name) + pitch + rate
             inner.draw(Text(name).font(.system(size: 10)).foregroundStyle(.white), at: CGPoint(x: max(Double(r.minX), head) + 4, y: Double(r.minY) + 8), anchor: .leading)
         }
     }

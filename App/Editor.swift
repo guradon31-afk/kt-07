@@ -93,6 +93,7 @@ final class Editor {
     /// 再生位置を手で動かしたことを画面に伝える
     private(set) var cursor = 0
     @ObservationIgnored private var loaded: [UUID] = []
+    @ObservationIgnored var hearing: Task<Void, Never>?       // 試し聞き
 
     init(_ p: Project) { var p = p; p.link(from: nil); project = p; selected = p.tracks.first?.id; sweep(); refresh() }
 
@@ -127,6 +128,7 @@ final class Editor {
     /// 加工があれば音を作って素材にする。元の範囲と加工の内容も残すので、何度でもやり直せる
     func saveClip(_ c: Clip) async -> Bool {
         var c = c
+        c.vocal = nil                           // 範囲が変わるので、強さは測り直す
         if let e = c.edit?.fitted(start: c.start, end: c.end), !e.isPlain {
             guard let m = project.media.first(where: { $0.id == c.media }) else { message = "元のファイルがありません"; return false }
             busy = true; defer { busy = false }
@@ -167,14 +169,15 @@ final class Editor {
         edit { p in
             for i in p.clips.indices {
                 guard let a = found[p.clips[i].id], let root = a.root else { continue }
-                p.clips[i].root = root
-                p.clips[i].vowel = min(p.clips[i].end - 0.01, p.clips[i].start + a.vowel)
+                var c = p.clips[i]; c.root = root; c.vocal = nil
+                c.vowel = min(c.end - 0.01, c.start + a.vowel)
+                p.replaceClip(c)
             }
         }
         message = found.count == ids.count ? "\(found.count)個の音程を検出しました" : "\(found.count)個の音程を検出しました。残りの\(ids.count - found.count)個は、はっきりした音程がありませんでした"
     }
     private func put(_ c: Clip, _ p: inout Project) {
-        if let i = p.clips.firstIndex(where: { $0.id == c.id }) { p.clips[i] = c } else { p.clips.append(c) }
+        p.replaceClip(c)
         // もう使っていない加工済みの音を一覧から外す（ファイルは次に開いたとき消す）
         let used = Set(p.clips.map(\.media)).union(p.tracks.flatMap(\.items).flatMap(\.takes).compactMap(\.media))
         p.media.removeAll { $0.made && !used.contains($0.id) }
@@ -501,7 +504,7 @@ final class Editor {
         cache.items = ItemCache(); cache.voices = [:]
         if past.count > 10 { past.removeFirst(past.count - 10) }
     }
-    func close() { player.stop(); playing = false; try? Files.save(project) }
+    func close() { hearing?.cancel(); player.stop(); playing = false; try? Files.save(project) }
 
     @discardableResult
     func addMedia(_ url: URL) async -> Media? {

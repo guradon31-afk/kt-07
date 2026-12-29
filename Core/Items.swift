@@ -171,6 +171,7 @@ struct Item: Codable, Hashable, Identifiable {
     var overlap: Overlap?
     var volume = 0.0
     var fx: Effects?            // このアイテムだけの効果
+    var sung: Sung?             // 歌詞から並べたもの
 
     var take: Take {
         get { takes[min(max(0, active), takes.count - 1)] }

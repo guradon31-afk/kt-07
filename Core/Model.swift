@@ -11,6 +11,7 @@ struct Note: Codable, Equatable, Identifiable {
     var length: Double
     var pitch: Int
     var velocity: Double = 0.8
+    var lyric: String?          // 歌詞（ひらがな）
 }
 
 struct Media: Codable, Equatable, Identifiable {
@@ -36,6 +37,7 @@ struct Clip: Codable, Hashable, Identifiable {
     var root: Double = 60       // 元の音程（MIDI番号、小数可）
     var edit: VoiceEdit?        // 声の加工。mediaは加工済みの音を指す
     var raw: RawClip?           // 加工前の切り出し
+    var vocal: Vocal?           // 声の強さ。まだ測っていなければnil
 }
 
 enum PlayMode: String, Codable, CaseIterable, Identifiable {
@@ -91,6 +93,7 @@ struct Track: Codable, Equatable, Identifiable {
     var fadeOn = false          // トラック共通のフェードを全アイテム・全音符に使う
     var fadeIn = Fade(), fadeOut = Fade()
     var video = TrackVideo()
+    var voiceOf: UUID?          // 歌詞から並べたトラックなら、もとのMIDIトラック
     var sends: [Send] = []
     var toMaster = true         // マスターへも出す
     var film: Int?              // レイヤーに置いた動画の音を入れるトラックなら、その番号

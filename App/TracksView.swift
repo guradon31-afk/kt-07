@@ -8,6 +8,8 @@ struct TracksView: View {
     @State private var converting: Track?
     @State private var harmony: Track?
     @State private var sending: Track?
+    @State private var singing: Track?
+    @State private var fixing: Track?
     @State private var picking = false
     @State private var song: MidiSong?
     @State private var editing: Track?
@@ -57,6 +59,8 @@ struct TracksView: View {
                         Spacer()
                         Menu("設定") {
                             Button("トラック設定") { editing = t }
+                            if t.sings { Button("歌詞を付けて歌わせる", systemImage: "music.mic") { singing = t }.disabled(t.notes.isEmpty) }
+                            if t.items.contains(where: { $0.sung != nil }) { Button("並べた音を直す", systemImage: "arrow.left.arrow.right") { fixing = t } }
                             Button("ハモリを作る") { harmony = t }
                             Button("センド（ほかのトラックへ送る）") { sending = t }
                             if t.mode != .song, t.mode != .items { Button("アイテム化") { converting = t }.disabled(t.notes.isEmpty) }
@@ -86,6 +90,8 @@ struct TracksView: View {
         .sheet(isPresented: $listening) { ListenSheet(editor: editor) }
         .sheet(item: $converting) { t in ConvertSheet(editor: editor, track: t, done: openArrange) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
+        .sheet(item: $singing) { t in LyricSheet(editor: editor, id: t.id) }
+        .sheet(item: $fixing) { t in SungSheet(editor: editor, id: t.id) }
         .sheet(item: $sending) { t in SendSheet(editor: editor, id: t.id) }
         .sheet(item: $editing) { t in TrackSettings(editor: editor, id: t.id) }
     }
