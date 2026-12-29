@@ -130,6 +130,7 @@ final class Scribe {
     private func move(_ g: Gate, _ v: Double, _ n: Int) {
         guard running, g === gate else { return }
         let now = Date.now; worked += min(30, now.timeIntervalSince(tick)); tick = now       // 眠っていた時間は数えない
+        if Int(v * 10) != Int(done * 10) { Diary.shared.note("\(stage) \(Int(v * 100))%\(Front.active ? "" : "（裏）")") }
         done = v; found = n; behind?.update(v, "\(Int(v * 100))%・\(n)音")
     }
     var left: String {

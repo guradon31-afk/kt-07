@@ -68,5 +68,10 @@ jobs:
           xcodebuild -exportArchive -archivePath out/k.xcarchive -exportPath out/x -exportOptionsPlist opt.plist \
             -allowProvisioningUpdates -authenticationKeyPath "$RUNNER_TEMP/key.p8" \
             -authenticationKeyID "$KEY_ID" -authenticationKeyIssuerID "$ISSUER_ID"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sym
+          path: out/k.xcarchive/dSYMs/Kite.app.dSYM
+          retention-days: 60
       - if: always()
         run: rm -f "$RUNNER_TEMP/key.p8"

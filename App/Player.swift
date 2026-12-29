@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 /// 音声スレッドと画面側で共有する値。確保は最初の1回だけ
 private final class Shared {
@@ -59,6 +60,8 @@ final class Player {
     private let gate = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
     private let reader = DispatchQueue(label: "reader", qos: .userInitiated)
     private(set) var playing = false
+    private var away: NSObjectProtocol?
+    deinit { if let away { NotificationCenter.default.removeObserver(away) } }
 
     init() {
         gate.initialize(to: false)
@@ -73,6 +76,11 @@ final class Player {
                 silence.pointee = true
             }
             return noErr
+        }
+        // 鳴らしていないのに裏で動き続けないように、裏へ回ったら止める。次に鳴らすときに動き出す
+        away = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.playing else { return }
+            self.audition.stop(); self.engine.stop()
         }
         engine.attach(source); engine.attach(audition)
         engine.connect(source, to: engine.mainMixerNode, format: format)

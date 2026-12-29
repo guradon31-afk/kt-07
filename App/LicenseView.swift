@@ -7,7 +7,10 @@ struct LicenseView: View {
         NavigationStack {
             ScrollView { Text(notice + "\n\n----\n\n" + text + "\n\n----\n\n" + gpl).font(.caption).textSelection(.enabled).padding() }
                 .navigationTitle("ライセンス").navigationBarTitleDisplayMode(.inline)
-                .toolbar { Button("閉じる") { dismiss() } }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { DiaryLink().labelStyle(.titleOnly) }
+                    ToolbarItem(placement: .confirmationAction) { Button("閉じる") { dismiss() } }
+                }
         }
     }
     private let notice = """

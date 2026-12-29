@@ -2,10 +2,12 @@ import SwiftUI
 
 @main struct KiteApp: App {
     @Environment(\.scenePhase) private var phase
+    init() { Diary.shared.begin() }
     var body: some Scene {
         WindowGroup { ProjectList().preferredColorScheme(.dark) }
             .onChange(of: phase) { _, p in
-                Front.active = p != .background; if p == .background { Pace.shared.left() }
+                Front.active = p != .background
+                if p == .background { Pace.shared.left(); Diary.shared.note("裏へ") } else if p == .active { Diary.shared.note("前へ") }
                 if p == .active { Scribe.shared.returned(); Filmer.shared.returned() }
             }
     }
@@ -15,6 +17,8 @@ struct ProjectList: View {
     @State private var items: [Project] = []
     @State private var path: [UUID] = []
     @State private var naming = false
+    @State private var crashed: String?
+    @State private var told = false
     @State private var about = false
     @State private var name = ""
     @State private var doomed: Project?
@@ -56,7 +60,15 @@ struct ProjectList: View {
                 }
                 Button("キャンセル", role: .cancel) { doomed = nil }
             }
-            .onAppear { items = Files.all() }
+            .onAppear { items = Files.all(); if let b = Diary.shared.broken, !told { told = true; crashed = b } }
+            .sheet(isPresented: Binding(get: { crashed != nil }, set: { if !$0 { crashed = nil } })) {
+                VStack(spacing: 16) {
+                    Text("前回は「\(crashed ?? "")」の途中でアプリが終わりました").font(.headline).multilineTextAlignment(.center)
+                    Text("耳コピは、同じ曲を選ぶと続きから再開できます。原因を調べるときは、下の記録を送ってください。曲や音声は入っていません").font(.callout).foregroundStyle(.secondary)
+                    DiaryLink().buttonStyle(.borderedProminent)
+                    Button("閉じる") { crashed = nil }
+                }.padding().presentationDetents([.height(300)])
+            }
         }
     }
 }
