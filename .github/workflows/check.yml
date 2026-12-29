@@ -1,10 +1,15 @@
 name: check
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      os:
+        type: string
+        default: macos-latest
 permissions:
   contents: read
 jobs:
   run:
-    runs-on: macos-15-intel
+    runs-on: ${{ inputs.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
