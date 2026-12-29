@@ -10,7 +10,7 @@ final class Projector {
     private var busy = false, again = false, shown = -1.0
     private var media: [Media] = []
     private var job: Task<Void, Never>?
-    private final class Memory: @unchecked Sendable { var last: [UUID: (UUID, (Picture, Double, Double))] = [:] }
+    private final class Memory: @unchecked Sendable { var last: [UUID: (UUID, (Still, Double, Double))] = [:] }
     private let memory = Memory()
 
     init() { layer.contentsGravity = .resizeAspect; layer.backgroundColor = UIColor.black.cgColor }
@@ -35,7 +35,7 @@ final class Projector {
         busy = true; shown = t
         let s = stage.settings, k = 640 / Double(max(s.width, s.height)), w = Int(Double(s.width) * k), h = Int(Double(s.height) * k), memory = memory
         queue.async { [weak self] in
-            let c = Picture(w, h), cw = Double(c.w), ch = Double(c.h), list = stage.layers(t + 1 / 60)
+            let c = Still(w, h), cw = Double(c.w), ch = Double(c.h), list = stage.layers(t + 1 / 60)
             c.fill(s)
             c.draw(list, threads: 2) { l in
                 if let f = reel.frame(l, cw, ch, wait: !playing) { memory.last[l.track] = (l.media, f); return f }

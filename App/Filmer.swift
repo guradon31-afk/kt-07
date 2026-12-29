@@ -5,7 +5,7 @@ import VideoToolbox
 /// 映像を1コマずつ圧縮するもの
 private protocol Squeezer {
     var sets: (Data, Data)? { get }
-    func add(_ p: Picture, _ i: Int, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws
+    func add(_ p: Still, _ i: Int, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws
     func finish(_ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws
 }
 
@@ -34,7 +34,7 @@ private final class X264: Squeezer {
         if r < 0 { throw AppError("x264の圧縮に失敗しました") }
         if r > 0 { try out(UnsafeRawBufferPointer(start: k.data, count: Int(k.size)), Int(k.pts), Int(k.dts), k.key != 0) }
     }
-    func add(_ p: Picture, _ i: Int, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
+    func add(_ p: Still, _ i: Int, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
         let m = p.image; var k = kx_packet()
         try give(kx_encode(e, m.y, m.u, m.v, Int64(i), &k), k, out)
     }
@@ -67,7 +67,7 @@ private final class Quick: Squeezer {
         for (k, v) in set { VTSessionSetProperty(session, key: k, value: v) }
     }
     deinit { if let session { VTCompressionSessionInvalidate(session) } }
-    func add(_ p: Picture, _ i: Int, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
+    func add(_ p: Still, _ i: Int, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
         guard let session, let pool = VTCompressionSessionGetPixelBufferPool(session) else { throw AppError("圧縮が中断されました。アプリを開いたままもう一度試してください") }
         var b: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &b)
@@ -200,7 +200,7 @@ private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, wav: URL?, gate:
         for e in ["", ".mbtree", ".temp", ".mbtree.temp"] { try? FileManager.default.removeItem(atPath: stats.path + e) }
     }
     let passes = c.x264 && c.mode == .twoPass ? [1, 2] : [0]
-    let canvas = Picture(s.width, s.height), cw = Double(s.width), ch = Double(s.height), began = Date()
+    let canvas = Still(s.width, s.height), cw = Double(s.width), ch = Double(s.height), began = Date()
     var made = 0
     for pass in passes {
         let press: Squeezer = c.x264 ? try X264(s, frames: frames, pass: pass, stats: stats.path) : try Quick(s)

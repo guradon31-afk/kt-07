@@ -4,7 +4,7 @@ import Net
 #endif
 
 /// 映像1コマ。明るさの面と、縦横半分の色の面を持つ
-final class Picture {
+final class Still {
     let w: Int, h: Int
     let bytes: UnsafeMutablePointer<UInt8>
     var size: Int { w * h * 3 / 2 }
@@ -18,7 +18,7 @@ final class Picture {
         kp_fill(image, k(16 + 219 * y), k(128 + 224 * (b - y) / 1.8556), k(128 + 224 * (r - y) / 1.5748))
     }
     /// find には素材の映像を返してもらう。なければその層は描かない
-    func draw(_ layers: [Layer], threads: Int = 4, find: (Layer) -> (Picture, Double, Double)?) {
+    func draw(_ layers: [Layer], threads: Int = 4, find: (Layer) -> (Still, Double, Double)?) {
         for l in layers {
             guard let (p, sw, sh) = find(l), let g = l.place(sw, sh, Double(w), Double(h)) else { continue }
             // 縮めて取り込んだ映像に合わせて座標を直す

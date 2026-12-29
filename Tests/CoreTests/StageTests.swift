@@ -60,8 +60,8 @@ final class StageTests: XCTestCase {
         }
     }
 
-    private func gradient(_ w: Int, _ h: Int) -> Picture {
-        let p = Picture(w, h)
+    private func gradient(_ w: Int, _ h: Int) -> Still {
+        let p = Still(w, h)
         for y in 0..<h { for x in 0..<w { p.bytes[y * w + x] = UInt8(20 + x * 200 / w) } }
         for y in 0..<(h / 2) { for x in 0..<(w / 2) { p.bytes[w * h + y * w / 2 + x] = UInt8(40 + y * 100 / (h / 2)); p.bytes[w * h * 5 / 4 + y * w / 2 + x] = 200 } }
         return p
@@ -69,7 +69,7 @@ final class StageTests: XCTestCase {
     private func layer(_ v: TrackVideo) -> Layer { Layer(track: UUID(), media: UUID(), time: 0, video: v) }
 
     func testDraw() {
-        let src = gradient(320, 180), out = Picture(320, 180)
+        let src = gradient(320, 180), out = Still(320, 180)
         func go(_ l: Layer, threads: Int = 1) { out.fill(VideoSettings()); out.draw([l], threads: threads) { _ in (src, 320, 180) } }
         out.fill(VideoSettings()); XCTAssertEqual([Int(out.bytes[0]), Int(out.bytes[320 * 180]), Int(out.bytes[320 * 225])], [16, 128, 128])
         go(layer(TrackVideo())); XCTAssertEqual(memcmp(out.bytes, src.bytes, src.size), 0)       // 等倍はそのまま
@@ -108,20 +108,20 @@ final class StageTests: XCTestCase {
         for j in 0..<h { for i in 0..<w { y[j * 80 + i] = UInt8(i * 2 + j) } }
         for j in 0..<(h / 2) { for i in 0..<(w / 2) { uv[j * 80 + i * 2] = UInt8(i * 3); uv[j * 80 + i * 2 + 1] = UInt8(j * 5) } }
         for turn in 0..<4 { for k in 0..<3 {
-            var a: Int32 = 0, b: Int32 = 0; kp_size(64, 48, Int32(k), Int32(turn), &a, &b); let p = Picture(Int(a), Int(b)); XCTAssertEqual(p.w * p.h, (64 >> k) * (48 >> k))
+            var a: Int32 = 0, b: Int32 = 0; kp_size(64, 48, Int32(k), Int32(turn), &a, &b); let p = Still(Int(a), Int(b)); XCTAssertEqual(p.w * p.h, (64 >> k) * (48 >> k))
             kp_import(y, 80, uv, 80, 64, 48, Int32(k), Int32(turn), p.image)
             let n = 1 << k, corner = Double(n - 1) * 1.5            // 左上の角の平均
             let at = [0, p.w - 1, p.w * p.h - 1, p.w * (p.h - 1)][turn]
             XCTAssertEqual(Double(p.bytes[at]), corner, accuracy: 0.51)
         } }
-        let p = Picture(64, 48); kp_import(y, 80, uv, 80, 64, 48, 0, 0, p.image)
+        let p = Still(64, 48); kp_import(y, 80, uv, 80, 64, 48, 0, 0, p.image)
         var y2 = [UInt8](repeating: 0, count: 80 * h), uv2 = [UInt8](repeating: 0, count: 80 * h / 2); kp_nv12(p.image, &y2, 80, &uv2, 80)
         XCTAssertEqual(y2, y); XCTAssertEqual(uv2, uv)
         var s = VideoSettings(); s.red = 1; p.fill(s); var o = [UInt8](repeating: 0, count: 64 * 48 * 4); kp_rgba(p.image, &o, 256)
         XCTAssertEqual(Int(o[0]), 255, accuracy: 3); XCTAssertEqual(Int(o[1]), 0, accuracy: 3); XCTAssertEqual(Int(o[2]), 0, accuracy: 3)
     }
     func testDrawSpeed() {
-        let a = gradient(1920, 1080), o = Picture(1920, 1080); var l = layer(TrackVideo()); l.scale = 1.1; l.turn = 3
+        let a = gradient(1920, 1080), o = Still(1920, 1080); var l = layer(TrackVideo()); l.scale = 1.1; l.turn = 3
         let t = Date(); for _ in 0..<10 { o.draw([l], threads: 1) { _ in (a, 1920, 1080) } }
         print("PERF 1080pを1枚重ねる: \(Date().timeIntervalSince(t) * 100)ms（1CPU）")
     }

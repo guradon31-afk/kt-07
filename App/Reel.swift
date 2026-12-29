@@ -12,7 +12,7 @@ enum Front {
 final class Reel: @unchecked Sendable {
     private static let span = 0.5               // まとめて読む長さ（秒）
     private struct Key: Hashable { var media: UUID; var level: Int; var part: Int }
-    private struct Part { var frames: [(at: Double, picture: Picture)]; var bytes: Int; var used: Int }
+    private struct Part { var frames: [(at: Double, picture: Still)]; var bytes: Int; var used: Int }
 
     /// 動画1本の読み取り役。続きを読むときは開き直さない
     private final class Tape {
@@ -63,11 +63,11 @@ final class Reel: @unchecked Sendable {
     }
 
     /// wait がfalseなら、まだ読めていないときはnilを返して裏で読み始める
-    func frame(_ l: Layer, _ cw: Double, _ ch: Double, wait: Bool) -> (Picture, Double, Double)? {
+    func frame(_ l: Layer, _ cw: Double, _ ch: Double, wait: Bool) -> (Still, Double, Double)? {
         guard var k = key(l, cw, ch), let (w, h) = size(l.media) else { return nil }
         for _ in 0..<4 {
             if !has(k) { if wait { load(k) } else { request(k); return nil } }
-            let p: Picture? = lock.withLock {
+            let p: Still? = lock.withLock {
                 guard var q = parts[k] else { return nil }
                 clock += 1; q.used = clock; parts[k] = q
                 return (q.frames.last { $0.at <= l.time + 0.002 } ?? q.frames.first)?.picture
@@ -89,7 +89,7 @@ final class Reel: @unchecked Sendable {
         guard let t = lock.withLock({ tapes[k.media] }) else { return }
         t.gate.lock(); defer { t.gate.unlock() }
         if has(k) { return }
-        var frames: [(at: Double, picture: Picture)] = []
+        var frames: [(at: Double, picture: Still)] = []
         while alive() {
             do { frames = try read(t, k); break }
             catch {
@@ -111,7 +111,7 @@ final class Reel: @unchecked Sendable {
         }
     }
 
-    private func read(_ t: Tape, _ k: Key) throws -> [(at: Double, picture: Picture)] {
+    private func read(_ t: Tape, _ k: Key) throws -> [(at: Double, picture: Still)] {
         let from = Double(k.part) * Self.span, to = from + Self.span
         if t.next != k.part || t.reader == nil {
             t.close(); trim(except: t)
@@ -123,7 +123,7 @@ final class Reel: @unchecked Sendable {
             t.reader = r; t.output = o
         }
         lock.withLock { clock += 1; t.used = clock }
-        var out: [(at: Double, picture: Picture)] = []
+        var out: [(at: Double, picture: Still)] = []
         while true {
             let done: Bool = try autoreleasepool {
                 let b: CMSampleBuffer
@@ -142,7 +142,7 @@ final class Reel: @unchecked Sendable {
                 guard let y = CVPixelBufferGetBaseAddressOfPlane(img, 0)?.assumingMemoryBound(to: UInt8.self), let uv = CVPixelBufferGetBaseAddressOfPlane(img, 1)?.assumingMemoryBound(to: UInt8.self) else { return false }
                 let w = Int32(CVPixelBufferGetWidth(img)), h = Int32(CVPixelBufferGetHeight(img)); var a: Int32 = 0, c: Int32 = 0
                 kp_size(w, h, Int32(k.level), Int32(t.turn), &a, &c)
-                let p = Picture(Int(a), Int(c))
+                let p = Still(Int(a), Int(c))
                 kp_import(y, Int32(CVPixelBufferGetBytesPerRowOfPlane(img, 0)), uv, Int32(CVPixelBufferGetBytesPerRowOfPlane(img, 1)), w, h, Int32(k.level), Int32(t.turn), p.image)
                 out.append((at, p))
                 return false
