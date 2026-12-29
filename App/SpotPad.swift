@@ -40,6 +40,61 @@ struct NudgeButton: View {
     }
 }
 
+extension Editor {
+    var fps: Double { Double(max(1, project.video.fps)) }
+    /// 今のコマ（最初が0）
+    var frame: Int { let _ = cursor; return Int((player.seconds * fps).rounded()) }
+    func go(_ f: Int) { if playing { toggle() }; seek(Double(max(0, f)) / fps) }
+}
+
+/// プレビューの下のコマ送り。ボタンで1コマ、真ん中をなぞると続けて送る
+struct JogBar: View {
+    let editor: Editor
+    let moved: () -> Void
+    @State private var from: Int?
+    @State private var typing = false
+    @State private var text = ""
+    private func go(_ f: Int) { editor.go(f); moved() }
+    private var last: Int { max(1, Int((editor.length * editor.fps).rounded(.up))) }
+    var body: some View {
+        HStack(spacing: 6) {
+            NudgeButton(icon: "backward.end.fill", label: "1コマ目へ") { go(0) }
+            NudgeButton(icon: "chevron.left", label: "1コマ戻る") { go(editor.frame - 1) }
+            TimelineView(.periodic(from: .now, by: 0.1)) { _ in wheel(editor.frame) }
+            NudgeButton(icon: "chevron.right", label: "1コマ進む") { go(editor.frame + 1) }
+            NudgeButton(icon: "forward.end.fill", label: "最後のコマへ") { go(last - 1) }
+        }
+        .padding(.horizontal, 10).padding(.top, 6)
+        .alert("何コマ目へ移動しますか？", isPresented: $typing) {
+            TextField("1〜\(last)", text: $text).keyboardType(.numbersAndPunctuation)
+            Button("移動") { if let v = NumberField.read(text), abs(v) < 1e8 { go(Int(v) - 1) } }
+            Button("キャンセル", role: .cancel) {}
+        }
+    }
+    private func wheel(_ f: Int) -> some View {
+        Canvas { c, s in
+            let gap = 9.0, mid = Double(s.width) / 2, n = Int(mid / gap) + 1
+            for k in (f - n)...(f + n) where k >= 0 {
+                let x = mid + Double(k - f) * gap, long = k % 5 == 0
+                c.fill(Path(CGRect(x: x, y: long ? 2 : 7, width: 1, height: Double(s.height) - (long ? 4 : 14))), with: .color(.white.opacity(long ? 0.4 : 0.2)))
+            }
+        }
+        .overlay {
+            Text("\(f + 1) / \(last)").font(.caption.bold()).monospacedDigit().lineLimit(1).fixedSize()
+                .padding(.horizontal, 8).padding(.vertical, 4).background(Color(white: 0.12), in: .capsule)
+        }
+        .frame(maxWidth: .infinity).frame(height: 32).background(Color(white: 0.12), in: .rect(cornerRadius: 6)).contentShape(Rectangle())
+        .onTapGesture { text = ""; typing = true }
+        .gesture(DragGesture(minimumDistance: 3).onChanged { d in
+            let a = from ?? editor.frame; from = a
+            let to = max(0, a - Int((Double(d.translation.width) / 9).rounded()))
+            if to != editor.frame { go(to) }
+        }.onEnded { _ in from = nil })
+        .accessibilityElement().accessibilityLabel("コマ").accessibilityValue("\(f + 1)コマ目")
+        .accessibilityAdjustableAction { go(editor.frame + ($0 == .increment ? 1 : -1)) }
+    }
+}
+
 /// 名前、◀、数字、▶、なぞって変える目盛り
 private struct ValueRow: View {
     let title: String
@@ -152,7 +207,7 @@ struct SpotPad: View {
 
     private var clock: some View {
         let keys = o.keys, t = now, first = editor.project.frame(o.beat), last = editor.project.frame(o.beat + o.length)
-        let label: String = editor.playing ? "再生中" : "\(frame - first) / \(last - first)コマ"
+        let label: String = editor.playing ? "再生中" : "\(frame - first + 1) / \(last - first)コマ"
         return HStack(spacing: 5) {
             NudgeButton(icon: "backward.end.fill", label: "オブジェクトの先頭へ") { go(editor.project.frame(o.beat)) }
             NudgeButton(icon: "chevron.left.2", label: "前のキーへ") { if let k = keys.last(where: { $0.at < t - 0.02 }) { jump(k) } }.disabled(!keys.contains { $0.at < t - 0.02 })

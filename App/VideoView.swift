@@ -14,7 +14,7 @@ final class Projector {
     private var job: Task<Void, Never>?
     private var past: (Project, Stage)?
     private var fine = 480.0, cost = 0.0            // 再生中の細かさと、1コマにかかった時間
-    private var made = -1
+    private var made = -1, rate = 0
     private final class Memory: @unchecked Sendable { var last: [UUID: (UUID, (Still, Double, Double))] = [:] }
     private let memory = Memory()
 
@@ -28,14 +28,15 @@ final class Projector {
             let last = past
             guard let s = try? await Task.detachedValue({ Stage(p, last: last) }), !Task.isCancelled else { return }
             past = (p, s)
-            if reel == nil || media != p.media || made != proxies {
-                let r = reel ?? Reel(limitMB: max(60, min(200, MediaIO.freeMemory / 6)), fps: 30)
+            if reel == nil || media != p.media || made != proxies || rate != p.video.fps {
+                let r = rate == p.video.fps ? reel ?? make(p.video.fps) : make(p.video.fps)
                 await r.open(p.media, in: dir, proxy: true)
-                reel = r; media = p.media; made = proxies
+                reel = r; media = p.media; made = proxies; rate = p.video.fps
             }
             stage = s; shown = -1
         }
     }
+    private func make(_ fps: Int) -> Reel { Reel(limitMB: max(60, min(200, MediaIO.freeMemory / 6)), fps: fps) }
     func tick(_ t: Double, playing: Bool) {
         guard let stage, let reel, t != shown else { return }
         if busy { return }
@@ -106,24 +107,26 @@ struct VideoView: View {
     @State private var hold: TrackVideo?         // 動かし始めたときの形
     @State private var held: VisualObject?
     @State private var pad = false               // 数字で直す画面を出しているか
+    @State private var follow = 0
     private struct Pick: Identifiable { var id: UUID; var track: Bool }
     private var film: [Track] { editor.project.tracks.filter { editor.project.hasFilm($0) } }
+
+    /// 選んだものが消えたら、数字の画面も閉じて一覧に戻す
+    private var padded: Bool { pad && mode == 0 && editor.object(picked) != nil }
 
     var body: some View {
         let s = editor.project.video
         VStack(spacing: 0) {
             screen(CGFloat(s.width) / CGFloat(max(1, s.height)))
-            if !(pad && mode == 0) {
+            if !padded {
+                JogBar(editor: editor) { follow += 1 }
                 bar
                 Picker("表示", selection: $mode) { Text("レイヤー").tag(0); Text("トラックの映像").tag(1) }
                     .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6)
             }
             if mode == 0 {
                 tools
-                if pad {
-                    if let o = editor.object(picked) { SpotPad(editor: editor, id: o.id).id(o.id) }
-                    else { ContentUnavailableView("選ばれていません", systemImage: "hand.tap", description: Text("左上の✓を押して、一覧から動かしたいものを選んでください")) }
-                } else { LayerTimeline(editor: editor, picked: $picked, open: { detail = Pick(id: $0, track: false) }) }
+                if padded, let o = editor.object(picked) { SpotPad(editor: editor, id: o.id).id(o.id) } else { LayerTimeline(editor: editor, picked: $picked, follow: follow, open: { detail = Pick(id: $0, track: false) }) }
             } else { tracks }
         }
         .onAppear { projector.update(editor.project, editor.dir, proxies: editor.proxies); editor.makeProxies() }
@@ -131,6 +134,7 @@ struct VideoView: View {
         .onChange(of: editor.project.media) { _, _ in editor.makeProxies() }
         .onChange(of: editor.project) { _, p in projector.update(p, editor.dir, proxies: editor.proxies) }
         .onChange(of: mode) { _, _ in picked = nil }
+        .onChange(of: padded) { _, on in if !on { pad = false } }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in projector.purge() }
         .sheet(item: $detail) { p in
             Group { if p.track { TrackVideoSheet(editor: editor, id: p.id) } else { ObjectSheet(editor: editor, id: p.id) } }
@@ -207,11 +211,11 @@ struct VideoView: View {
     }
     private var tools: some View {
         let o = editor.object(picked)
-        return HStack(spacing: 18) {
+        return HStack(spacing: 15) {
             Button { pad.toggle() } label: {
-                Label(pad ? "一覧に戻る" : "数字で動かす", systemImage: pad ? "checkmark" : "move.3d").labelStyle(.titleAndIcon).font(.caption.bold())
+                Label(pad ? "一覧に戻る" : "数字で動かす", systemImage: pad ? "checkmark" : "move.3d").labelStyle(.titleAndIcon).font(.caption.bold()).lineLimit(1).fixedSize()
                     .padding(.horizontal, 9).padding(.vertical, 6).background(Color.accentColor.opacity(0.25), in: .capsule)
-            }.disabled(o == nil && !pad)
+            }.disabled(o == nil)
             Group {
             Button("設定", systemImage: "slider.horizontal.3") { if let o { detail = Pick(id: o.id, track: false) } }
             Button("キーを追加", systemImage: "diamond.fill") { if let o { editor.pose(o.id) { _ in } } }
@@ -346,6 +350,7 @@ struct VideoView: View {
 private struct LayerTimeline: View {
     let editor: Editor
     @Binding var picked: UUID?
+    let follow: Int                              // コマ送りをするたびに増える
     let open: (UUID) -> Void
     @State private var scale = 24.0              // 1拍の幅
     @State private var pinch: Double?
@@ -366,6 +371,10 @@ private struct LayerTimeline: View {
                         }
                         ScrollViewReader { r in
                             ScrollView(.horizontal) { table(end) }
+                                .contentMargins(.horizontal, 12, for: .scrollContent)
+                                .onScrollGeometryChange(for: Double.self) { Double($0.contentOffset.x) } action: { _, n in eye.left = n }
+                                .onChange(of: follow) { _, _ in show(r, Double(g.size.width) - 26) }
+                                .onChange(of: editor.cursor) { _, _ in if editor.player.seconds == 0 { page = 0; r.scrollTo("p0", anchor: .leading) } }
                                 .onReceive(Timer.publish(every: 0.25, on: .main, in: .common).autoconnect()) { _ in
                                     guard editor.playing else { return }
                                     // 赤い線が画面の外へ出そうになったら、次のページへ送る
@@ -390,6 +399,15 @@ private struct LayerTimeline: View {
         }
     }
     @State private var page = 0
+    @State private var eye = Eye()
+    private final class Eye { var left = 0.0 }          // 今見えている左端。描き直しを起こさないように持つ
+    /// 赤い線が画面の外にあるときだけ、見える所まで送る
+    private func show(_ r: ScrollViewProxy, _ width: Double) {
+        let x = editor.project.beat(editor.player.seconds) * scale
+        if x >= eye.left - 12, x <= eye.left + width - 16 { return }
+        page = Int(x / max(80, Double(UIScreen.main.bounds.width) - 60))
+        r.scrollTo("p\(page)", anchor: .leading)
+    }
 
     private func table(_ end: Double) -> some View {
         let p = editor.project, w = end * scale, n = layers
@@ -403,20 +421,33 @@ private struct LayerTimeline: View {
                 }
             }
             .contentShape(Rectangle())
-            .onTapGesture { q in picked = nil; editor.seek(p.seconds(max(0, q.x / scale))) }
+            .onTapGesture { q in picked = nil; scrub(Double(q.x)) }
             // ページ送りの目印
             marks(w)
             ForEach(p.objects) { o in block(o) }
             TimelineView(.periodic(from: .now, by: 1 / 30)) { _ in
-                Rectangle().fill(Color.red).frame(width: 2).offset(x: editor.project.beat(editor.player.seconds) * scale - 1)
+                Rectangle().fill(Color.red).frame(width: 2).overlay(alignment: .top) { Capsule().fill(Color.red).frame(width: 12, height: 14) }
+                    .offset(x: editor.project.beat(editor.player.seconds) * scale - 1)
             }.allowsHitTesting(false)
+            // 目盛りの上は、なぞると赤い線が付いてくる
+            Color.clear.frame(width: w, height: 24).contentShape(Rectangle())
+                .highPriorityGesture(DragGesture(minimumDistance: 0).onChanged { d in if editor.playing { editor.toggle() }; scrub(Double(d.location.x)) })
+                .accessibilityLabel("時間の目盛り")
         }
-        .frame(width: w, height: 24 + CGFloat(n) * high)
+        .frame(width: w, height: 24 + CGFloat(n) * high, alignment: .topLeading)
         .simultaneousGesture(MagnifyGesture().onChanged { v in let b = pinch ?? scale; pinch = b; scale = max(4, min(200, b * v.magnification)) }.onEnded { _ in pinch = nil })
+    }
+    /// 表の横位置へ赤い線を動かす。コマの頭にそろえ、左端の近くは1コマ目にする
+    private func scrub(_ x: Double) {
+        if x < 8 { editor.seek(0); return }
+        let p = editor.project
+        editor.go(p.frame(x / scale))
     }
     private func marks(_ w: Double) -> some View {
         let wide = max(80, Double(UIScreen.main.bounds.width) - 60)
-        return HStack(spacing: 0) { ForEach(0..<max(1, Int(w / wide) + 1), id: \.self) { k in Color.clear.frame(width: wide, height: 1).id("p\(k)") } }.allowsHitTesting(false)
+        // 表の幅を超えると中身がずれるので、最後の1つは余りの幅にする
+        let count = max(1, Int((w / wide).rounded(.up)))
+        return HStack(spacing: 0) { ForEach(0..<count, id: \.self) { k in Color.clear.frame(width: max(0, min(wide, w - Double(k) * wide)), height: 1).id("p\(k)") } }.allowsHitTesting(false)
     }
 
     private func color(_ k: ObjectKind) -> Color { switch k { case .movie: return .blue; case .image: return .green; case .text: return .orange; case .shape: return .purple } }
