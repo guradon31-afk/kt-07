@@ -149,7 +149,7 @@ final class Filmer {
     @ObservationIgnored private var gate = Scribe.Gate()
     @ObservationIgnored private var behind: Behind?
 
-    static var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("exports") }
+    nonisolated static var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("exports") }
 
     func start(_ editor: Editor) {
         guard !running else { return }
