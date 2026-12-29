@@ -32,64 +32,87 @@ enum EarFiles {
 /// 時間のかかる結果なので、プロジェクトに残して次に使えるようにする
 struct EarMemo: Codable { var media: UUID; var seconds: Double; var grid: BeatGrid?; var heard: [Heard] }
 
+/// 耳コピの作業。画面を閉じても、アプリを離れても続ける
 @MainActor @Observable
 final class Scribe {
+    static let shared = Scribe()
     var stage = ""
     var done = 0.0
     var found = 0
-    var began = Date.now
     var memo: EarMemo?
     var error: String?
+    private(set) var project: UUID?
     private(set) var running = false
-    @ObservationIgnored private var job: Task<Void, Never>?
-    @ObservationIgnored private let stop = Flag()
+    private(set) var paused = false
+    @ObservationIgnored private var worked = 0.0          // 止まっていた時間を除いた作業時間
+    @ObservationIgnored private var tick = Date.now
+    @ObservationIgnored private var gate = Gate()
+    @ObservationIgnored private var behind: Behind?
 
-    /// 計算中のスレッドから見る中止の印
-    final class Flag: @unchecked Sendable {
-        private let lock = NSLock(); private var on = false
-        var value: Bool { get { lock.withLock { on } } set { lock.withLock { on = newValue } } }
+    /// 計算中のスレッドから見る、一時停止と中止の印
+    final class Gate: @unchecked Sendable {
+        private let lock = NSCondition(); private var stopped = false, held = false
+        func stop() { lock.withLock { stopped = true; lock.broadcast() } }
+        func hold(_ on: Bool) { lock.withLock { held = on; lock.broadcast() } }
+        /// 一時停止中はここで待つ。中止なら false
+        func pass() -> Bool { lock.withLock { while held && !stopped { lock.wait() }; return !stopped } }
     }
 
-    func start(_ url: URL, media: UUID, seconds: Double, kind: EarFiles.Kind?, groups: [Int], save: URL) {
+    func use(_ m: EarMemo, project: UUID) { guard !running else { return }; memo = m; self.project = project }
+
+    func start(_ url: URL, project: UUID, media: UUID, seconds: Double, kind: EarFiles.Kind?, groups: [Int], save: URL) {
         guard !running, let beatURL = Bundle.main.url(forResource: "beat", withExtension: "bin") else { return }
-        running = true; error = nil; memo = nil; found = 0; stop.value = false
-        UIApplication.shared.isIdleTimerDisabled = true
-        let stop = stop
-        job = Task {
-            defer { running = false; UIApplication.shared.isIdleTimerDisabled = false }
+        running = true; paused = false; error = nil; memo = nil; found = 0; self.project = project
+        let gate = Gate(); self.gate = gate
+        if !Behind.available { UIApplication.shared.isIdleTimerDisabled = true }
+        if kind != nil { hand() }
+        Task {
+            var note = "中止しました", ok = false
             do {
+                let first = kind == nil ? 1.0 : 0.05
                 enter("拍を調べています")
-                let report: @Sendable (Double, Int) -> Void = { v, n in Task { @MainActor in self.done = v; self.found = n } }
+                let report: @Sendable (Double, Int) -> Void = { v, n in Task { @MainActor in self.move(gate, v, n) } }
                 var grid = try await Task.detachedValue { () async throws -> BeatGrid? in
                     let x = try await MediaIO.mono(url, rate: 22_050, seconds: seconds)
-                    let c = try beatClues(x, model: beatURL) { report($0, 0); return !stop.value }
+                    let c = try beatClues(x, model: beatURL) { report($0 * first, 0); return gate.pass() }
                     return BeatGrid(beat: c.beat, down: c.down, seconds: seconds)
                 }
                 var heard: [Heard] = []
                 if let kind {
-                    enter("音符を聞き取っています")
+                    enter("音符を聞き取っています"); worked = 0
                     heard = try await Task.detachedValue {
                         let x = try await MediaIO.mono(url, rate: 16_000, seconds: seconds)
                         let net = try EarNet(EarFiles.url(kind))
                         return try listen(x, net, groups: groups) { v, n in
-                            if stop.value { throw CancellationError() }
-                            report(v, n)
+                            if !gate.pass() { throw CancellationError() }
+                            report(first + v * (1 - first), n)
                         }
                     }
                     grid?.measure(heard)
                 }
                 let m = EarMemo(media: media, seconds: seconds, grid: grid, heard: heard)
                 if kind != nil { try? JSONEncoder().encode(m).write(to: save, options: .atomic) }
-                memo = m
-            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+                memo = m; ok = true; note = "\(heard.count)音を聞き取りました"
+            } catch is CancellationError {} catch { self.error = error.localizedDescription; note = "失敗しました" }
+            running = false; paused = false; UIApplication.shared.isIdleTimerDisabled = false
+            behind?.finish(ok, note); behind = nil
         }
     }
-    func cancel() { stop.value = true; job?.cancel() }
-    private func enter(_ s: String) { stage = s; done = 0; began = .now }
+    func cancel() { gate.stop() }
+    /// 裏での続行を止められたら、途中までの結果を捨てずに待つ
+    private func hand() { behind = Behind("耳コピ") { [weak self] in guard let self, self.running else { return }; self.paused = true; self.gate.hold(true) } }
+    func resume() { guard paused else { return }; paused = false; tick = .now; hand(); gate.hold(false) }
+
+    private func enter(_ s: String) { stage = s; tick = .now }
+    private func move(_ g: Gate, _ v: Double, _ n: Int) {
+        guard running, g === gate else { return }
+        let now = Date.now; worked += min(30, now.timeIntervalSince(tick)); tick = now       // 眠っていた時間は数えない
+        done = v; found = n; behind?.update(v, "\(Int(v * 100))%・\(n)音")
+    }
     var left: String {
-        let t = Date.now.timeIntervalSince(began)
-        guard done > 0.03, t > 3 else { return "残り時間を計算中" }
-        let s = Int(t / done * (1 - done))
+        let v = (done - 0.05) / 0.95
+        guard v > 0.03, worked > 3 else { return "残り時間を計算中" }
+        let s = Int(worked / v * (1 - v))
         return s >= 60 ? "残り約\(s / 60)分\(s % 60)秒" : "残り約\(s)秒"
     }
 }
@@ -97,7 +120,7 @@ final class Scribe {
 struct ListenSheet: View {
     let editor: Editor
     @Environment(\.dismiss) private var dismiss
-    @State private var work = Scribe()
+    private let work = Scribe.shared
     @State private var media: UUID?
     @State private var short = false
     @State private var kinds = EarFiles.installed()
@@ -123,16 +146,16 @@ struct ListenSheet: View {
         NavigationStack {
             Form {
                 if work.running { progress }
-                else if let m = work.memo { result(m) }
+                else if let m = work.memo, work.project == editor.project.id { result(m) }
                 else { source; model; start }
             }
             .navigationTitle("曲を調べる").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { work.cancel(); dismiss() } }
-                if work.memo != nil { ToolbarItem(placement: .primaryAction) { Button("やり直す") { work.memo = nil } } }
+                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } }
+                if !work.running, work.memo != nil { ToolbarItem(placement: .primaryAction) { Button("やり直す") { work.memo = nil } } }
             }
         }
-        .interactiveDismissDisabled(work.running || work.memo != nil || adding)
+        .interactiveDismissDisabled(adding)
         // 読み込み画面は1つの画面に1つずつ付ける
         .background(Color.clear.fileImporter(isPresented: $pickSong, allowedContentTypes: [.audio, .movie]) { r in
             if case .success(let u) = r { Task { if let m = await editor.addMedia(u) { media = m.id } } }
@@ -148,10 +171,9 @@ struct ListenSheet: View {
         })
         .alert("お知らせ", isPresented: Binding(get: { work.error != nil }, set: { if !$0 { work.error = nil } })) { Button("OK") {} } message: { Text(work.error ?? "") }
         .sheet(isPresented: Binding(get: { made != nil }, set: { if !$0 { made = nil } })) {
-            if let made { MidiSheet(editor: editor, song: made, extra: placeSong, done: { dismiss() }) }
+            if let made { MidiSheet(editor: editor, song: made, extra: placeSong, done: { work.memo = nil; dismiss() }) }
         }
         .onAppear { if media == nil { media = songs.first?.id }; if !kinds.contains(where: { $0.id == kind }) { kind = kinds.first?.id ?? "small" } }
-        .onDisappear { work.cancel() }
     }
 
     // MARK: 準備
@@ -169,7 +191,7 @@ struct ListenSheet: View {
             else if kinds.isEmpty {
                 Text("耳コピには、無料のモデルを1回だけ入れる必要があります").font(.subheadline)
                 Link("1. 配布ページを開く（small）", destination: EarFiles.page)
-                Text("ログインして利用条件に同意し、「Files」から model.safetensors をダウンロードします").font(.caption).foregroundStyle(.secondary)
+                Text("①ログインする ②最初のページにある条件の枠で「Agree and access repository」を押す ③「Files」から model.safetensors をダウンロードする").font(.caption).foregroundStyle(.secondary)
                 Button("2. ダウンロードしたファイルを選ぶ") { pickModel = true }
             } else {
                 Picker("モデル", selection: $kind) { ForEach(kinds) { Text($0.label).tag($0.id) } }
@@ -194,7 +216,7 @@ struct ListenSheet: View {
             Button("BPMと小節頭だけ調べる") { run(false) }.disabled(song == nil || adding)
             if let id = media, FileManager.default.fileExists(atPath: memoURL(id).path) {
                 Button("前回の耳コピ結果を使う") {
-                    if let d = try? Data(contentsOf: memoURL(id)), let m = try? JSONDecoder().decode(EarMemo.self, from: d) { reset(); work.memo = m } else { work.error = "前回の結果を読めませんでした" }
+                    if let d = try? Data(contentsOf: memoURL(id)), let m = try? JSONDecoder().decode(EarMemo.self, from: d) { reset(); work.use(m, project: editor.project.id) } else { work.error = "前回の結果を読めませんでした" }
                 }
             }
         }
@@ -203,21 +225,23 @@ struct ListenSheet: View {
         guard let s = song else { return }
         if editor.playing { editor.toggle() }
         reset()
-        work.start(editor.dir.appendingPathComponent(s.file), media: s.id, seconds: seconds, kind: notes ? kinds.first { $0.id == kind } : nil,
+        work.start(editor.dir.appendingPathComponent(s.file), project: editor.project.id, media: s.id, seconds: seconds, kind: notes ? kinds.first { $0.id == kind } : nil,
                    groups: groups.sorted(), save: memoURL(s.id))
     }
     private func reset() { octave = 0; shift = 0; typed = nil; snap = -1 }
 
     private var progress: some View {
         Section {
-            Text(work.stage)
+            if work.project != editor.project.id { Text("別のプロジェクトの曲を処理しています").foregroundStyle(.orange) }
+            Text(work.paused ? "一時停止中" : work.stage)
             ProgressView(value: work.done)
             TimelineView(.periodic(from: .now, by: 1)) { tl in
                 let _ = tl.date
-                HStack { Text(work.left); Spacer(); if work.found > 0 { Text("\(work.found)音") } }.font(.caption).foregroundStyle(.secondary)
+                HStack { Text(work.paused ? "ここまでの結果は残っています" : work.left); Spacer(); if work.found > 0 { Text("\(work.found)音") } }.font(.caption).foregroundStyle(.secondary)
             }
+            if work.paused { Button("続きから再開") { work.resume() } }
             Button("中止", role: .destructive) { work.cancel() }
-        } footer: { Text("終わるまでこの画面を開いたままにしてください。ほかのアプリに切り替えると止まり、戻ると続きから進みます") }
+        } footer: { Text(Behind.available ? "この画面を閉じて編集したり、ほかのアプリを使ったりしても続きます。進み具合はロック画面でも見られます。アプリ一覧からKiteを消すと止まります" : "画面を閉じても続きますが、ほかのアプリに切り替えると止まり、戻ると続きから進みます") }
     }
 
     // MARK: 結果
@@ -269,7 +293,7 @@ struct ListenSheet: View {
     }
     private func apply(_ g: BeatGrid) {
         editor.edit { p in p.setTempo(g.tempo); p.meter = [MeterEvent(beat: 0, num: g.perBar, den: 4)]; placeSong(&p) }
-        dismiss()
+        work.memo = nil; dismiss()
     }
     private func placeSong(_ p: inout Project) {
         guard withSong, let m = work.memo, let s = p.media.first(where: { $0.id == m.media }) else { return }

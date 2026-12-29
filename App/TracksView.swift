@@ -11,11 +11,17 @@ struct TracksView: View {
     @State private var song: MidiSong?
     @State private var editing: Track?
     @State private var listening = false
+    private var earLabel: String {
+        let s = Scribe.shared
+        if s.running { return s.paused ? "耳コピは一時停止中" : "耳コピ中 \(Int(s.done * 100))%" }
+        if s.memo != nil, s.project == editor.project.id { return "耳コピの結果を見る" }
+        return "曲から耳コピする・BPMを調べる"
+    }
     var body: some View {
         List {
             Section {
                 Button("MIDIを読み込む", systemImage: "pianokeys") { picking = true }
-                Button("曲から耳コピする・BPMを調べる", systemImage: "ear") { listening = true }
+                Button(earLabel, systemImage: "ear") { listening = true }
                 Button("空のトラックを追加", systemImage: "plus") {
                     let t = Track(name: "トラック\(editor.project.tracks.count + 1)", clip: editor.project.clips.first?.id)
                     editor.edit { $0.tracks.append(t) }; editor.selected = t.id
