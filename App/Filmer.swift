@@ -164,7 +164,7 @@ final class Filmer {
         Task {
             var note = "中止しました", ok = false
             do {
-                let wav = p.sounding.tracks.isEmpty ? nil : await editor.export()
+                let wav = p.tracks.isEmpty ? nil : await editor.export()
                 if wav == nil, let m = editor.message { editor.message = nil; if m != "鳴っているトラックがありません" { throw AppError(m) } }
                 stage = "映像を作っています"
                 let report: @Sendable (Double, Double) -> Void = { v, f in Task { @MainActor in self.move(gate, v, f) } }

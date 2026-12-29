@@ -1,7 +1,7 @@
 import Foundation
 
 /// 小さい音を持ち上げ、大きい音をつぶす3帯域コンプ
-struct OTT: Codable, Equatable {
+struct OTT: Codable, Hashable {
     var on = false
     var depth = 100.0           // 原音との混ぜ具合（%）
     var time = 100.0            // 反応の速さ（%。大きいほど遅い）

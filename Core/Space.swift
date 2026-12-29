@@ -1,6 +1,6 @@
 import Foundation
 
-struct Chorus: Codable, Equatable {
+struct Chorus: Codable, Hashable {
     var on = false
     var voices = 3
     var rate = 0.6, depth = 30.0            // 音程の揺れ（Hz、%。100%で約50セント）
@@ -11,7 +11,7 @@ struct Chorus: Codable, Equatable {
     var wet = 50.0, dry = 100.0
 }
 
-struct Reverb: Codable, Equatable {
+struct Reverb: Codable, Hashable {
     enum Kind: Int, Codable, CaseIterable, Identifiable {
         case booth, room, studio, plate, chamber, hall, warmHall, bigHall, church, space
         var id: Int { rawValue }

@@ -1,7 +1,7 @@
 import Foundation
 
 /// ノブ1つの音圧アップ。3つの帯域を別々につぶして持ち上げる
-struct Shock: Codable, Equatable {
+struct Shock: Codable, Hashable {
     enum Kind: Int, Codable, CaseIterable, Identifiable {
         case a, b, c, d
         var id: Int { rawValue }

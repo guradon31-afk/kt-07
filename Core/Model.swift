@@ -51,7 +51,7 @@ enum PlayMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-struct Effects: Codable, Equatable {
+struct Effects: Codable, Hashable {
     var lowCut = 20.0           // Hz（20以下で無効）
     var low = 0.0, mid = 0.0, high = 0.0   // dB
     var midFreq = 1500.0
@@ -89,6 +89,7 @@ struct Track: Codable, Equatable, Identifiable {
     var fadeOn = false          // トラック共通のフェードを全アイテム・全音符に使う
     var fadeIn = Fade(), fadeOut = Fade()
     var video = TrackVideo()
+    var film: Int?              // レイヤーに置いた動画の音を入れるトラックなら、その番号
 
     /// 音量・パン以外（＝鳴らし直しが必要な設定）が同じか
     func sameSound(_ o: Track) -> Bool {

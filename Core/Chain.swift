@@ -1,7 +1,7 @@
 import Foundation
 
 /// 先読みと自動リリースのマキシマイザー
-struct LoudMax: Codable, Equatable {
+struct LoudMax: Codable, Hashable {
     var on = false
     var threshold = -6.0, output = -0.3     // dB
     var link = false                        // しきい値と一緒に出力も動かす

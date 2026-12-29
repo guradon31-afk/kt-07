@@ -4,7 +4,7 @@ import Stretch
 #endif
 
 /// しきい値を下げるだけで音圧が上がるリミッター（W1 Limiterの公開ソースを使用）
-struct Peak: Codable, Equatable {
+struct Peak: Codable, Hashable {
     var on = false
     var threshold = -6.0, ceiling = -0.1    // dB
     var release = 200.0                     // ミリ秒

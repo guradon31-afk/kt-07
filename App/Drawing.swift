@@ -12,7 +12,7 @@ enum Drawing {
             var c = o.caption; c.size = 0; caption = o.kind == .text ? c : nil
             figure = o.kind == .shape ? o.figure : nil; color = o.kind == .shape ? o.color : nil
             // 拡大する動きのときだけ細かく作る。少しずつ変わる大きさでは作り直さない
-            let g = max(1, o.video.motion.on ? o.video.motion.scale : 1, o.leave.on ? o.leave.scale : 1, o.travel.on ? o.travel.scale : 1) * max(1, o.kind == .shape ? 1 : o.video.zoom)
+            let g = max(1, o.video.motion.on ? o.video.motion.scale : 1, o.leave.on ? o.leave.scale : 1, o.keys.map { $0.pose.scale * max(1, $0.pose.wide) }.max() ?? 1) * max(1, o.kind == .shape ? 1 : o.video.zoom)
             let k = min(g, 3)
             w = max(2, min(4096, Int((o.video.w * cw * k).rounded(.up)))); h = max(2, min(4096, Int((o.video.h * ch * k).rounded(.up))))
         }

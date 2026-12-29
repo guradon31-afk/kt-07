@@ -132,6 +132,7 @@ struct TrackVideo: Codable, Equatable {
     var gap = Gap.hold
     var shift = 0.0                             // 映像だけのずれ（秒）
     var motion = Motion()
+    var look = Look()
 }
 struct Encoding: Codable, Equatable {
     enum Mode: String, Codable, CaseIterable, Identifiable {
@@ -182,14 +183,20 @@ struct Layer: Equatable {
     var video: TrackVideo
     var object: VisualObject?       // 画像・文字・図形のとき
     var flipX = false, flipY = false
+    var wide = 1.0
     var scale = 1.0, dx = 0.0, dy = 0.0, turn = 0.0, opacity = 1.0
 
     /// 画面全体を隙間なく覆っているか
     var covers: Bool {
         let v = video, e = 1e-6
-        return object == nil && v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
+        return object == nil && !v.look.opens && wide >= 1 && v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
     }
 
+    mutating func pose(_ p: Pose) {
+        if video.w > 0, video.h > 0 { dx += p.x / video.w; dy += p.y / video.h }
+        scale *= p.scale; wide *= p.wide; turn += p.turn; opacity *= p.opacity
+        video.zoom *= p.zoom; video.panX = max(-1, min(1, video.panX + p.panX)); video.panY = max(-1, min(1, video.panY + p.panY)); video.look.blur += p.blur
+    }
     /// 決めた動きを、割合 k だけかける
     mutating func shift(_ m: Motion, _ k: Double) {
         scale *= max(0.01, 1 + (m.scale - 1) * k); dx += m.x * k; dy += m.y * k; turn += m.turn * k
@@ -206,8 +213,8 @@ struct Layer: Equatable {
         let px = (v.x + v.w / 2) * cw + dx * rw, py = (v.y + v.h / 2) * ch + dy * rh
         let a = -turn * .pi / 180, k = 1 / (s * scale), c = cos(a) * k, n = sin(a) * k
         let fx = flipX ? -1.0 : 1, fy = flipY ? -1.0 : 1
-        let m0 = fx * c, m1 = -fx * n, m3 = fy * n, m4 = fy * c
-        return ([m0, m1, mx - m0 * px - m1 * py, m3, m4, my - m3 * px - m4 * py], [mx - bw / 2, my - bh / 2, mx + bw / 2, my + bh / 2])
+        let m0 = fx * c / wide, m1 = -fx * n / wide, m3 = fy * n, m4 = fy * c
+        return ([m0, m1, mx - m0 * px - m1 * py, m3, m4, my - m3 * px - m4 * py], [mx - bw / 2 + bw * v.look.left, my - bh / 2 + bh * v.look.top, mx + bw / 2 - bw * v.look.right, my + bh / 2 - bh * v.look.bottom])
     }
     /// 描くのに必要な元映像の細かさ（元の何倍で表示されるか）
     func zoomFactor(_ sw: Double, _ sh: Double, _ cw: Double, _ ch: Double) -> Double {
@@ -228,7 +235,8 @@ extension Project {
     func hasFilm(_ t: Track) -> Bool {
         func ok(_ id: UUID?) -> Bool { clips.first { $0.id == id }.map { film($0) != nil } ?? false }
         if t.mode != .items { return ok(t.clip) }
-        return t.items.contains { i in ok(i.take.clip) || media.first { $0.id == i.take.media }?.hasVideo == true }
+        let own = Set(objects.map(\.id))
+        return t.items.contains { i in !own.contains(i.id) && (ok(i.take.clip) || media.first { $0.id == i.take.media }?.hasVideo == true) }
     }
 
     func cues(_ t: Track) -> [Cue] {
@@ -236,7 +244,8 @@ extension Project {
         let v = t.video
         switch t.mode {
         case .items:
-            for i in placed(t) where !i.item.mute && !i.item.isEmpty && i.length > 0 {
+            let own = Set(objects.map(\.id))       // レイヤーに置いた動画は、そちらで映す
+            for i in placed(t) where !own.contains(i.item.id) && !i.item.mute && !i.item.isEmpty && i.length > 0 {
                 let k = i.item.take
                 guard let r = region(k) else { continue }
                 var from = r.start, low = r.start, high = r.start + r.length, ratio = 1.0, id = r.media
@@ -277,21 +286,37 @@ extension Project {
     }
 }
 
+extension Stage.Row {
+    /// 時刻 t（秒）のキーの状態
+    func pose(_ t: Double) -> Pose {
+        guard let k = object?.keys, let f = k.first, let l = k.last, times.count == k.count else { return Pose() }
+        if t <= times[0] { return f.pose }
+        if t >= times[times.count - 1] { return l.pose }
+        let i = times.lastIndex { $0 <= t }!
+        return k[i].pose.mix(k[i + 1].pose, k[i].progress((t - times[i]) / max(1e-9, times[i + 1] - times[i])))
+    }
+}
+
 /// 描画用にまとめた台本。作ってからは変わらないので、裏の計算でも使える
 struct Stage {
-    struct Row { var id: UUID; var video: TrackVideo; var cues: [Cue]; var object: VisualObject? }
+    struct Row: Equatable { var id: UUID; var video: TrackVideo; var cues: [Cue]; var object: VisualObject?; var times: [Double] = [] }
     var rows: [Row] = []
     var settings: VideoSettings
     var length: Double          // 最後の音が終わる時刻
 
-    init(_ p: Project) {
+    /// last を渡すと、変わっていないトラックの計算を省く
+    init(_ p: Project, last: (Project, Stage)? = nil) {
         settings = p.video
+        var ready: [UUID: (Track, [Cue])] = [:]
+        if let (q, s) = last, q.tempo == p.tempo, q.media == p.media, q.clips == p.clips, q.overlap == p.overlap, q.objects.map(\.id) == p.objects.map(\.id) {
+            for t in q.tracks { if let r = s.rows.first(where: { $0.id == t.id }) { ready[t.id] = (t, r.cues) } }
+        }
         let g = p.gains()
         for (i, t) in p.tracks.enumerated() where t.video.on && (t.video.evenMuted || !(t.mute || (g[i].0 == 0 && g[i].1 == 0))) {
-            let c = p.cues(t)
+            let c = ready[t.id].flatMap { $0.0 == t ? $0.1 : nil } ?? p.cues(t)
             if !c.isEmpty { rows.append(Row(id: t.id, video: t.video, cues: c)) }
         }
-        for o in p.objects { if let c = p.cue(o) { var v = o.video; v.order = o.layer; rows.append(Row(id: o.id, video: v, cues: [c], object: o)) } }
+        for o in p.objects { if let c = p.cue(o) { var v = o.video; v.order = o.layer; rows.append(Row(id: o.id, video: v, cues: [c], object: o, times: o.keys.map { p.seconds(o.beat + $0.at) })) } }
         rows = rows.enumerated().sorted { ($0.element.video.order, $0.offset) < ($1.element.video.order, $1.offset) }.map(\.element)
         length = rows.flatMap(\.cues).map(\.note).max() ?? 0
     }
@@ -320,13 +345,10 @@ struct Stage {
                 l.flipX = o.flipX; l.flipY = o.flipY; l.turn += o.turn
                 if o.kind != .movie { l.object = o }
                 if o.leave.on, o.leave.seconds > 0, c.end - t < o.leave.seconds { l.shift(o.leave, o.leave.ease.at(1 - (c.end - t) / o.leave.seconds)) }
-                let g = o.travel
-                if g.on {
-                    let e = g.ease.at((t - c.start) / (c.end - c.start))
-                    if r.video.w > 0, r.video.h > 0 { l.dx += g.x * e / r.video.w; l.dy += g.y * e / r.video.h }
-                    l.scale *= max(0.01, 1 + (g.scale - 1) * e); l.turn += g.turn * e; l.opacity *= max(0, min(1, 1 + (g.opacity - 1) * e))
-                }
+                if !o.keys.isEmpty { l.pose(r.pose(t)) }
             }
+            let (sx, sy) = r.video.look.shake(t)
+            if r.video.w > 0, r.video.h > 0 { l.dx += sx / r.video.w; l.dy += sy / r.video.h }
             return l.opacity > 0.002 ? l : nil
         }
     }

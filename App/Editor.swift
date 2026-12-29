@@ -34,7 +34,7 @@ func loadVoice(_ c: Clip, _ p: Project) async throws -> Voice? {
     return Voice(s.mono, vowelSeconds: c.vowel - c.start, root: c.root)
 }
 
-func renderAll(_ p: Project, _ old: RenderCache) async throws -> RenderCache {
+func renderAll(_ p: Project, _ old: RenderCache, keep: (UUID, RenderCache.Entry) -> Void = { _, _ in }) async throws -> RenderCache {
     var next = RenderCache()
     next.items = old.items
     for t in p.tracks {
@@ -60,7 +60,8 @@ func renderAll(_ p: Project, _ old: RenderCache) async throws -> RenderCache {
                 return try await MediaIO.decode(Files.dir(p.id).appendingPathComponent(m.file), from: a, to: b)
             }
         } else { stem = renderTrack(t, p, voice: voice, song: song) }
-        next.stems[t.id] = .init(track: t, clips: used, tempo: p.tempo, overlap: p.overlap, stem: Bank(stem))
+        let e = RenderCache.Entry(track: t, clips: used, tempo: p.tempo, overlap: p.overlap, stem: Bank(stem))
+        next.stems[t.id] = e; keep(t.id, e)
     }
     return next
 }
@@ -87,7 +88,7 @@ final class Editor {
     private(set) var cursor = 0
     @ObservationIgnored private var loaded: [UUID] = []
 
-    init(_ p: Project) { project = p; selected = p.tracks.first?.id; sweep(); refresh() }
+    init(_ p: Project) { var p = p; p.link(from: nil); project = p; selected = p.tracks.first?.id; sweep(); refresh() }
 
     var dir: URL { Files.dir(project.id) }
     var canUndo: Bool { !past.isEmpty }
@@ -102,6 +103,7 @@ final class Editor {
     func edit(_ change: (inout Project) -> Void) {
         var p = project; change(&p)
         guard p != project else { return }
+        p.link(from: project)
         if Date().timeIntervalSince(lastEdit) > 0.6 { past.append(project); if past.count > 100 { past.removeFirst() } }
         lastEdit = Date(); future = []; project = p
         refresh()
@@ -287,6 +289,17 @@ final class Editor {
             if p.objects[i].kind == .text, p.objects[i].caption != old { Drawing.wrap(&p.objects[i], p.video) }
         }
     }
+    /// 再生位置の状態を変える。キーがなければ作る
+    func pose(_ id: UUID, _ change: (inout Pose) -> Void) {
+        let now = project.beat(player.seconds)
+        edit { p in
+            guard let i = p.objects.firstIndex(where: { $0.id == id }) else { return }
+            let o = p.objects[i], k = p.objects[i].addKey(max(0, min(o.length, now - o.beat)))
+            change(&p.objects[i].keys[k].pose)
+        }
+    }
+    func item(_ id: UUID?) -> Item? { project.tracks.lazy.flatMap(\.items).first { $0.id == id } }
+
     /// 再生位置の空いているレイヤーに置く
     func put(_ o: VisualObject, seconds sec: Double) -> UUID {
         var o = o; let at = player.seconds
@@ -390,30 +403,73 @@ final class Editor {
         }
     }
 
+    @ObservationIgnored private var saving: Task<Void, Never>?
+    @ObservationIgnored private var sounded: Project?         // 最後に音を作り始めたときの内容
+    @ObservationIgnored private let kept = Kept()
+    @ObservationIgnored private var lastLoad = Date.distantPast
+    private(set) var proxies = 0                              // 軽い映像ができるたびに増える
+    private(set) var proxying = false
+
     private func refresh() {
         scanPeaks()
         updateLoop()
-        player.setGains(project.sounding.gains(), master: project.masterGain, fx: project.masterFX)
-        job?.cancel()
-        let p = project, old = cache
-        job = Task {
-            try? await Task.sleep(for: .milliseconds(200))
+        if project.tracks.map(\.id) == loaded { player.setGains(project.gains(), master: project.masterGain, fx: project.masterFX) }
+        let p = project
+        saving?.cancel()
+        saving = Task {
+            try? await Task.sleep(for: .milliseconds(400))
             if Task.isCancelled { return }
             do { try Files.save(p) } catch { message = "保存できませんでした: \(error.localizedDescription)" }
+        }
+        // 映像だけの変更では、進行中の音の計算を邪魔しない
+        let sound = p.soundOnly
+        if sound == sounded { return }
+        sounded = sound
+        job?.cancel()
+        let kept = kept
+        job = Task {
+            try? await Task.sleep(for: .milliseconds(150))
+            if Task.isCancelled { return }
             busy = true
+            cache.stems.merge(kept.take()) { $1 }
+            let old = cache
             do {
-                let loud = p.sounding
-                let next = try await Task.detachedValue { try await renderAll(loud, old) }
+                let next = try await Task.detachedValue { try await renderAll(p, old) { id, e in
+                    kept.put(id, e)
+                    Task { @MainActor in self.early(p) }
+                } }
                 if Task.isCancelled { return }
-                cache = next
-                let ids = loud.tracks.map(\.id)
+                cache = next; _ = kept.take()
+                let ids = p.tracks.map(\.id)
                 // 音量などだけの変更では再生を途切れさせない
-                if next.changed || ids != loaded { player.load(loud.tracks.map { next.stems[$0.id]?.stem ?? Bank(Stem()) }); loaded = ids; player.prefetch() }
-                player.setGains(project.sounding.gains(), master: project.masterGain, fx: project.masterFX)
-            } catch is CancellationError { return } catch { message = error.localizedDescription }
+                if next.changed || ids != loaded { load(ids) }
+                player.setGains(project.gains(), master: project.masterGain, fx: project.masterFX)
+            } catch is CancellationError { return } catch { message = error.localizedDescription; sounded = nil }
             busy = false
         }
     }
+    private func load(_ ids: [UUID]) { player.load(ids.map { cache.stems[$0]?.stem ?? Bank(Stem()) }); loaded = ids; lastLoad = Date(); player.prefetch() }
+    /// 全部できるのを待たずに、できたトラックから鳴らせるようにする
+    private func early(_ p: Project) {
+        guard busy, !playing || loaded.isEmpty, Date().timeIntervalSince(lastLoad) > 0.7, p.tracks.map(\.id) == project.tracks.map(\.id) else { return }
+        let new = kept.take()
+        guard !new.isEmpty else { return }
+        cache.stems.merge(new) { $1 }
+        load(p.tracks.map(\.id))
+        player.setGains(project.gains(), master: project.masterGain, fx: project.masterFX)
+    }
+
+    /// プレビュー用の軽い映像を、足りない分だけ順に作る
+    func makeProxies() {
+        guard !proxying, !Filmer.shared.running, let m = project.media.first(where: { $0.hasVideo && !Proxy.ready($0.id, dir) && !failed.contains($0.id) }) else { return }
+        proxying = true; let d = dir
+        Task {
+            do { try await Task.detachedValue { try await Proxy.make(m, d) }; proxies += 1 } catch { failed.insert(m.id) }
+            proxying = false
+            makeProxies()
+        }
+    }
+    @ObservationIgnored private var failed: Set<UUID> = []
 
     func seek(_ s: Double) { player.seconds = s; cursor += 1; player.prefetch() }
 
@@ -444,7 +500,7 @@ final class Editor {
 
     func export() async -> URL? {
         busy = true; defer { busy = false }
-        let p = project.sounding, old = cache
+        let p = project, old = cache
         do {
             return try await Task.detachedValue {
                 let c = try await renderAll(p, old)

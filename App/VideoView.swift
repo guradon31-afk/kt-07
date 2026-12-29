@@ -12,21 +12,26 @@ final class Projector {
     private var busy = false, again = false, shown = -1.0
     private var media: [Media] = []
     private var job: Task<Void, Never>?
+    private var past: (Project, Stage)?
+    private var fine = 480.0, cost = 0.0            // 再生中の細かさと、1コマにかかった時間
+    private var made = -1
     private final class Memory: @unchecked Sendable { var last: [UUID: (UUID, (Still, Double, Double))] = [:] }
     private let memory = Memory()
 
     init() { layer.contentsGravity = .resizeAspect; layer.backgroundColor = UIColor.black.cgColor }
 
-    func update(_ p: Project, _ dir: URL) {
+    func update(_ p: Project, _ dir: URL, proxies: Int) {
         job?.cancel()
         job = Task {
             try? await Task.sleep(for: .milliseconds(20))
             if Task.isCancelled { return }
-            guard let s = try? await Task.detachedValue({ Stage(p) }), !Task.isCancelled else { return }
-            if reel == nil || media != p.media {
+            let last = past
+            guard let s = try? await Task.detachedValue({ Stage(p, last: last) }), !Task.isCancelled else { return }
+            past = (p, s)
+            if reel == nil || media != p.media || made != proxies {
                 let r = reel ?? Reel(limitMB: max(60, min(200, MediaIO.freeMemory / 6)), fps: 30)
-                await r.open(p.media, in: dir)
-                reel = r; media = p.media
+                await r.open(p.media, in: dir, proxy: true)
+                reel = r; media = p.media; made = proxies
             }
             stage = s; shown = -1
         }
@@ -35,8 +40,9 @@ final class Projector {
         guard let stage, let reel, t != shown else { return }
         if busy { return }
         busy = true; shown = t
-        let s = stage.settings, k = 640 / Double(max(s.width, s.height)), w = Int(Double(s.width) * k), h = Int(Double(s.height) * k), memory = memory
+        let s = stage.settings, k = (playing ? fine : 854) / Double(max(s.width, s.height)), w = Int(Double(s.width) * k), h = Int(Double(s.height) * k), memory = memory
         queue.async { [weak self] in
+            let began = CACurrentMediaTime()
             let c = Still(w, h), cw = Double(c.w), ch = Double(c.h), list = stage.layers(t + 1 / 60)
             c.fill(s)
             c.draw(list, threads: 2) { l in
@@ -50,6 +56,10 @@ final class Projector {
                 guard let self else { return }
                 CATransaction.begin(); CATransaction.setDisableActions(true); self.layer.contents = img; CATransaction.commit()
                 self.busy = false
+                guard playing else { return }
+                // 間に合わないときは粗く、余裕があれば細かくする
+                self.cost = self.cost * 0.9 + (CACurrentMediaTime() - began) * 0.1
+                if self.cost > 0.028, self.fine > 320 { self.fine -= 80; self.cost = 0.018 } else if self.cost < 0.008, self.fine < 640 { self.fine += 80; self.cost = 0.014 }
             }
         }
     }
@@ -110,8 +120,10 @@ struct VideoView: View {
                 LayerTimeline(editor: editor, picked: $picked, open: { detail = Pick(id: $0, track: false) })
             } else { tracks }
         }
-        .onAppear { projector.update(editor.project, editor.dir) }
-        .onChange(of: editor.project) { _, p in projector.update(p, editor.dir) }
+        .onAppear { projector.update(editor.project, editor.dir, proxies: editor.proxies); editor.makeProxies() }
+        .onChange(of: editor.proxies) { _, n in projector.update(editor.project, editor.dir, proxies: n) }
+        .onChange(of: editor.project.media) { _, _ in editor.makeProxies() }
+        .onChange(of: editor.project) { _, p in projector.update(p, editor.dir, proxies: editor.proxies) }
         .onChange(of: mode) { _, _ in picked = nil }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in projector.purge() }
         .sheet(item: $detail) { p in
@@ -173,6 +185,7 @@ struct VideoView: View {
                     picked = editor.put(o, seconds: 3)
                 }
             }
+            if editor.proxying { HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("軽い映像を準備中").font(.caption2).foregroundStyle(.secondary) } }
             Spacer()
             Menu("コマを保存", systemImage: "camera") {
                 Button("今のコマをPNGで保存") { save(true) }
@@ -190,6 +203,7 @@ struct VideoView: View {
         let o = editor.object(picked)
         return HStack(spacing: 22) {
             Button("設定", systemImage: "slider.horizontal.3") { if let o { detail = Pick(id: o.id, track: false) } }
+            Button("キーを追加", systemImage: "diamond.fill") { if let o { editor.pose(o.id) { _ in } } }
             Button("分割", systemImage: "scissors") {
                 guard let o else { return }
                 let b = editor.project.beat(editor.player.seconds)
@@ -258,18 +272,27 @@ struct VideoView: View {
             .accessibilityLabel("映像のプレビュー")
     }
     private var shape: TrackVideo? {
-        if mode == 0 { return editor.object(picked)?.video }
+        if mode == 0 { return editor.object(picked).map { $0.shown(editor.project.beat(editor.player.seconds) - $0.beat) } }
         guard let t = editor.track(picked), editor.project.hasFilm(t) else { return nil }
         return t.video
     }
     private func move(_ x: Double, _ y: Double) {
         guard let id = picked else { return }
-        if mode == 0 { editor.editObject(id) { $0.video.x = x; $0.video.y = y } } else { editor.editTrack(id) { $0.video.x = x; $0.video.y = y } }
+        if mode == 0 {
+            guard let o = editor.object(id) else { return }
+            if o.keys.isEmpty { editor.editObject(id) { $0.video.x = x; $0.video.y = y } }
+            else if let v = shape { let dx = x - v.x, dy = y - v.y; editor.pose(id) { $0.x += dx; $0.y += dy } }
+        } else { editor.editTrack(id) { $0.video.x = x; $0.video.y = y } }
     }
     private func grow(_ k: Double, _ size: CGSize) {
         guard let id = picked else { return }
         if mode == 0 {
             guard let o = held else { return }
+            if !o.keys.isEmpty {
+                let was = o.pose(editor.project.beat(editor.player.seconds) - o.beat).scale
+                editor.pose(id) { $0.scale = max(0.01, min(20, was * k)) }
+                return
+            }
             // 左上を止めて大きさを変える
             let k = max(0.02, min(4 / max(o.video.w, o.video.h), k))
             editor.edit { p in if let i = p.objects.firstIndex(where: { $0.id == id }) { var n = o; n.resize(k); p.objects[i].video.w = n.video.w; p.objects[i].video.h = n.video.h; p.objects[i].caption.size = n.caption.size } }
@@ -277,7 +300,8 @@ struct VideoView: View {
     }
     /// 選んだものの枠。中をなぞると移動、右下の丸で大きさ
     @ViewBuilder private func frame(_ size: CGSize) -> some View {
-        if let v = shape {
+        let _ = editor.cursor            // 再生位置を動かしたら描き直す
+        if let v = shape, !(editor.playing && editor.object(picked)?.keys.isEmpty == false) {
             let w = v.w * size.width, h = v.h * size.height
             Rectangle().strokeBorder(Color.yellow, lineWidth: 2).contentShape(Rectangle())
                 .frame(width: max(24, w), height: max(24, h))
@@ -388,6 +412,8 @@ private struct LayerTimeline: View {
     @ViewBuilder private func block(_ o: VisualObject) -> some View {
         let on = picked == o.id, w = max(10, o.length * scale)
         let body = RoundedRectangle(cornerRadius: 6).fill(color(o.kind).opacity(o.hidden ? 0.2 : 0.55))
+            .overlay { if o.kind == .movie, let m = o.media, let k = editor.peaks[m] { WaveStrip(peaks: k, width: w, offset: o.offset, span: (editor.project.seconds(o.beat + o.length) - editor.project.seconds(o.beat)) * o.speed, total: editor.project.media.first { $0.id == m }?.duration ?? 0, reverse: o.reverse, loop: o.loop, dim: !o.sound).equatable() } }
+            .overlay(alignment: .bottomLeading) { ForEach(o.keys) { k in Image(systemName: "diamond.fill").font(.system(size: 9)).foregroundStyle(.yellow).offset(x: k.at * scale - 5, y: -1) } }
             .overlay(alignment: .leading) { Label(o.kind == .text ? o.caption.text : o.name, systemImage: icon(o.kind)).font(.caption2).lineLimit(1).padding(.leading, on ? 18 : 6) }
             .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(on ? Color.yellow : Color.white.opacity(0.3), lineWidth: on ? 2 : 1) }
             .clipShape(RoundedRectangle(cornerRadius: 6))
@@ -408,6 +434,7 @@ private struct LayerTimeline: View {
                             // 映像の中身は動かさない
                             let off = s.offset + (p.seconds(b) - p.seconds(s.beat)) * s.speed
                             if s.kind == .movie { $0.offset = max(0, off) }
+                            $0.keys = s.keys.map { var k = $0; k.at -= b - s.beat; return k }
                         }
                     } }
                     .overlay(alignment: .trailing) { handle { s, d in editor.editObject(o.id) { $0.length = max(0.05, near(s.beat + s.length + d) - s.beat) } } }
@@ -422,6 +449,31 @@ private struct LayerTimeline: View {
                 guard let s = start ?? editor.object(picked) else { return }
                 start = s; move(s, d.translation.width / scale)
             }.onEnded { _ in start = nil })
+    }
+}
+
+/// 置いた動画の音の波形
+private struct WaveStrip: View, Equatable {
+    let peaks: [Float], width: Double, offset: Double, span: Double, total: Double, reverse: Bool, loop: Bool, dim: Bool
+    var body: some View {
+        Canvas { c, s in
+            // 長いものは間引いて描く
+            let n = max(1, min(1600, Int(width))), step = Double(s.width) / Double(n), sec = span / Double(n)
+            var path = Path()
+            for i in 0..<n {
+                var t = offset + Double(i) * sec
+                if loop, total > 0 { t = t.truncatingRemainder(dividingBy: total); if t < 0 { t += total } }
+                if t < 0 || t >= total { continue }
+                if reverse { t = total - t - sec }
+                let a = max(0, Int(t * 1000)), b = min(peaks.count, max(a + 1, Int((t + sec) * 1000)))
+                if a >= b { continue }
+                var v: Float = 0
+                for k in stride(from: a, to: b, by: max(1, (b - a) / 24)) { v = max(v, peaks[k]) }
+                let h = max(0.5, Double(min(1, v)) * Double(s.height) * 0.95)
+                path.addRect(CGRect(x: Double(i) * step, y: (Double(s.height) - h) / 2, width: max(0.7, step), height: h))
+            }
+            c.fill(path, with: .color(.white.opacity(dim ? 0.12 : 0.45)))
+        }.allowsHitTesting(false)
     }
 }
 
@@ -451,7 +503,8 @@ struct ObjectSheet: View {
                 }
                 place(o)
                 MotionSection(title: "出だしの動き", note: "現れた瞬間はこの状態で、決めた時間をかけて元の位置に戻ります", motion: bind(\.video.motion))
-                travel(o)
+                KeySection(editor: editor, id: id)
+                LookSection(look: bind(\.video.look))
                 MotionSection(title: "消えるときの動き", note: "終わりの手前から、決めた時間をかけてこの状態になって消えます", motion: bind(\.leave))
                 Section {
                     Toggle("隠す", isOn: bind(\.hidden))
@@ -482,7 +535,11 @@ struct ObjectSheet: View {
             Toggle("ループ", isOn: bind(\.loop))
             if m?.silent == false {
                 Toggle("動画の音も鳴らす", isOn: bind(\.sound))
-                if o.sound { Knob(title: "音量（dB）", value: bind(\.volume), range: -40...12) }
+                if o.sound {
+                    Knob(title: "音量（dB）", value: bind(\.volume), range: -40...12)
+                    NavigationLink { EffectsSheet(fx: Binding(get: { editor.item(id)?.fx ?? Effects() }, set: { v in editor.editItems([id]) { $0.fx = v } })).navigationTitle("音のエフェクト") } label: { LabeledContent("音のエフェクト（FX）", value: editor.item(id)?.fx?.active == true ? "使用中" : "なし") }
+                    Text("この音は「配置」画面の「映像レイヤー\(o.layer)の音」にも出ていて、どちらで動かしても連動します").font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -513,18 +570,102 @@ struct ObjectSheet: View {
             }
         }
     }
-    @ViewBuilder private func travel(_ o: VisualObject) -> some View {
+}
+
+/// キーフレーム。時刻ごとの状態を決めて、間をなめらかにつなぐ
+private struct KeySection: View {
+    let editor: Editor
+    let id: UUID
+    private var o: VisualObject { editor.object(id) ?? VisualObject() }
+    private var now: Double { let _ = editor.cursor; return max(0, min(o.length, editor.project.beat(editor.player.seconds) - o.beat)) }
+    private func bind(_ k: WritableKeyPath<Pose, Double>) -> Binding<Double> {
+        Binding(get: { o.pose(now)[keyPath: k] }, set: { v in editor.pose(id) { $0[keyPath: k] = v } })
+    }
+    private func go(_ b: Double) { editor.seek(editor.project.seconds(o.beat + b)) }
+    var body: some View {
+        let keys = o.keys, t = now, here = keys.firstIndex { abs($0.at - t) < 0.02 }, before = keys.lastIndex { $0.at <= t + 0.02 }
         Section {
-            Toggle("始まりから終わりまで動かす", isOn: bind(\.travel.on))
-            if o.travel.on {
-                Knob(title: "横へ動く量", value: bind(\.travel.x), range: -2...2, format: "%.2f")
-                Knob(title: "縦へ動く量", value: bind(\.travel.y), range: -2...2, format: "%.2f")
-                Knob(title: "終わりの大きさ（倍）", value: bind(\.travel.scale), range: 0.05...5, format: "%.2f")
-                Knob(title: "終わりまでの回転（度）", value: bind(\.travel.turn), range: -1080...1080, format: "%.0f")
-                Knob(title: "終わりの不透明度", value: bind(\.travel.opacity), range: 0...1, format: "%.2f")
-                EasePicker(ease: bind(\.travel.ease))
+            HStack {
+                Button("前へ", systemImage: "chevron.left") { if let k = keys.last(where: { $0.at < t - 0.02 }) { go(k.at) } }.disabled(!keys.contains { $0.at < t - 0.02 })
+                Spacer()
+                if let h = here { Button("ここのキーを消す", systemImage: "diamond.fill") { editor.editObject(id) { $0.removeKey(keys[h].id) } }.tint(.yellow) }
+                else { Button("ここにキーを追加", systemImage: "diamond") { editor.pose(id) { _ in } } }
+                Spacer()
+                Button("次へ", systemImage: "chevron.right") { if let k = keys.first(where: { $0.at > t + 0.02 }) { go(k.at) } }.disabled(!keys.contains { $0.at > t + 0.02 })
+            }.buttonStyle(.bordered).font(.callout)
+            HStack {
+                Button("先頭へ") { go(0) }; Spacer(); Text(String(format: "先頭から%.2f拍", t)).font(.caption).monospacedDigit().foregroundStyle(.secondary); Spacer(); Button("終わりへ") { go(o.length) }
+            }.buttonStyle(.borderless)
+            if !keys.isEmpty {
+                Knob(title: "横の位置", value: bind(\.x), range: -2...2, format: "%.3f")
+                Knob(title: "縦の位置", value: bind(\.y), range: -2...2, format: "%.3f")
+                Knob(title: "拡大率（倍）", value: bind(\.scale), range: 0.01...8, format: "%.2f")
+                Knob(title: "横だけの伸び（倍）", value: bind(\.wide), range: 0.05...5, format: "%.2f")
+                Knob(title: "回転（度）", value: bind(\.turn), range: -1080...1080, format: "%.0f")
+                Knob(title: "不透明度", value: bind(\.opacity), range: 0...1, format: "%.2f")
+                Knob(title: "枠の中の寄り（倍）", value: bind(\.zoom), range: 0.2...8, format: "%.2f")
+                Knob(title: "枠の中の左右", value: bind(\.panX), range: -1...1, format: "%.2f")
+                Knob(title: "枠の中の上下", value: bind(\.panY), range: -1...1, format: "%.2f")
+                Knob(title: "ぼかし", value: bind(\.blur), range: 0...0.15, format: "%.3f")
+                Button("全部のキーを消す", role: .destructive) { editor.editObject(id) { $0.keys = [] } }
             }
-        } header: { Text("移動") } footer: { if o.travel.on { Text("動きの途中で向きを変えたいときは、「分割」してからそれぞれに設定します") } }
+        } header: { Text("キーフレーム") } footer: {
+            Text(keys.isEmpty ? "動かしたい時刻に赤い線を置いて、キーを追加します。2つ以上置くと、その間を動きます" : "赤い線の位置の状態です。値を変えるか、プレビューの黄色い枠を動かすと、その時刻にキーができます")
+        }
+        if let b = before, b < keys.count - 1 {
+            Section("このキーから次のキーまでの動き方") {
+                EasePicker(ease: Binding(get: { o.keys.indices.contains(b) ? o.keys[b].ease : Ease() }, set: { v in editor.editObject(id) { if $0.keys.indices.contains(b) { $0.keys[b].ease = v; $0.keys[b].from = 0; $0.keys[b].to = 1 } } }))
+                Button("この動き方を全部のキーに使う") { let e = o.keys[b].ease; editor.editObject(id) { for i in $0.keys.indices { $0.keys[i].ease = e; $0.keys[i].from = 0; $0.keys[i].to = 1 } } }
+            }
+        }
+    }
+}
+
+/// 色やぼかしなどの効果
+private struct LookSection: View {
+    @Binding var look: Look
+    private func color(_ k: WritableKeyPath<Look, Paint>) -> Binding<Color> {
+        Binding(get: { let c = look[keyPath: k]; return Color(red: c.r, green: c.g, blue: c.b) }, set: { v in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0; UIColor(v).getRed(&r, green: &g, blue: &b, alpha: &a)
+            look[keyPath: k] = Paint(r: min(1, max(0, r)), g: min(1, max(0, g)), b: min(1, max(0, b)))
+        })
+    }
+    var body: some View {
+        Section("映像の効果") {
+            Picker("合成モード", selection: $look.blend) { ForEach(Blend.allCases) { Text($0.label).tag($0) } }
+            DisclosureGroup("色調補正") {
+                Knob(title: "明るさ", value: $look.bright, range: -1...1, format: "%.2f")
+                Knob(title: "コントラスト", value: $look.contrast, range: 0...3, format: "%.2f")
+                Knob(title: "彩度", value: $look.saturation, range: 0...3, format: "%.2f")
+                Knob(title: "色相（度）", value: $look.hue, range: -180...180, format: "%.0f")
+                Toggle("単色化", isOn: $look.mono)
+                if look.mono { ColorPicker("単色の色", selection: color(\.tone), supportsOpacity: false) }
+            }
+            DisclosureGroup("ぼかし・モザイク") {
+                Knob(title: "ぼかし", value: $look.blur, range: 0...0.15, format: "%.3f")
+                Knob(title: "モザイク", value: $look.mosaic, range: 0...0.3, format: "%.3f")
+            }
+            DisclosureGroup("クリッピング（端を切る）") {
+                Knob(title: "左", value: $look.left, range: 0...1, format: "%.2f"); Knob(title: "右", value: $look.right, range: 0...1, format: "%.2f")
+                Knob(title: "上", value: $look.top, range: 0...1, format: "%.2f"); Knob(title: "下", value: $look.bottom, range: 0...1, format: "%.2f")
+            }
+            DisclosureGroup("クロマキー（色を抜く）") {
+                Toggle("使う", isOn: $look.key)
+                ColorPicker("抜く色", selection: color(\.keyColor), supportsOpacity: false)
+                Knob(title: "範囲", value: $look.keyRange, range: 0...1, format: "%.2f"); Knob(title: "境目のなめらかさ", value: $look.keySoft, range: 0...0.5, format: "%.2f")
+            }
+            DisclosureGroup("影") {
+                Toggle("使う", isOn: $look.shadow)
+                Knob(title: "横のずれ", value: $look.shadowX, range: -0.1...0.1, format: "%.3f"); Knob(title: "縦のずれ", value: $look.shadowY, range: -0.1...0.1, format: "%.3f"); Knob(title: "濃さ", value: $look.shadowAlpha, range: 0...1, format: "%.2f")
+            }
+            DisclosureGroup("振動") {
+                Knob(title: "横の揺れ", value: $look.shakeX, range: 0...0.2, format: "%.3f"); Knob(title: "縦の揺れ", value: $look.shakeY, range: 0...0.2, format: "%.3f"); Knob(title: "速さ（毎秒）", value: $look.shakeRate, range: 1...60, format: "%.0f")
+            }
+            DisclosureGroup("画像ループ（並べる）") {
+                Stepper("横：\(look.across)個", value: $look.across, in: 1...9); Stepper("縦：\(look.down)個", value: $look.down, in: 1...9)
+            }
+            Button("効果を全部元に戻す") { look = Look() }
+        }
     }
 }
 
@@ -576,6 +717,7 @@ struct TrackVideoSheet: View {
                     Picker("音と音の間", selection: bind(\.gap)) { ForEach(Gap.allCases) { Text($0.label).tag($0) } }
                 }
                 MotionSection(title: "出だしの動き", note: "音が鳴った瞬間はこの状態で映り、決めた時間をかけて元の位置に戻ります", motion: bind(\.motion))
+                LookSection(look: bind(\.look))
                 Section("位置と大きさ") {
                     HStack {
                         Button("全画面") { editor.editTrack(id) { $0.video.x = 0; $0.video.y = 0; $0.video.w = 1; $0.video.h = 1 } }

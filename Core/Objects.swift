@@ -43,29 +43,13 @@ struct VisualObject: Codable, Equatable, Identifiable {
     var video = TrackVideo()        // 位置と大きさ、出だしの動き
     var flipX = false, flipY = false, turn = 0.0
     var leave = Motion(scale: 1, opacity: 0, ease: Ease(kind: .sine, side: .in))        // 消えるときの動き
-    var travel = Travel()
+    var travel = Travel()           // 前の版の「移動」。読み込むときにキーへ直す
+    var keys: [KeyFrame] = []       // 時刻の順
     var caption = Caption()
     var figure = Figure.square, color = Paint()
 }
 
 extension Project {
-    static let voiceOver = UUID(uuid: (75, 105, 116, 101, 0, 0, 64, 0, 128, 0, 0, 0, 0, 0, 0, 1))
-
-    /// レイヤーに置いた動画の音を、見えないトラックとして足したもの
-    var sounding: Project {
-        let list = objects.compactMap { o -> Item? in
-            guard o.kind == .movie, o.sound, !o.hidden, o.length > 0, let m = media.first(where: { $0.id == o.media }), !m.silent else { return nil }
-            var k = Take(name: o.name, media: m.id); k.method = .music; k.rate = o.speed; k.reverse = o.reverse; k.volume = o.volume
-            k.offset = o.offset
-            var i = Item(beat: o.beat, length: o.length, takes: [k]); i.id = o.id; i.loop = o.loop; i.overlap = .mix
-            return i
-        }
-        guard !list.isEmpty else { return self }
-        var p = self, t = Track(name: "動画の音", mode: .items)
-        t.id = Self.voiceOver; t.items = list; p.tracks.append(t)
-        return p
-    }
-
     func cue(_ o: VisualObject) -> Cue? {
         let s = seconds(o.beat), e = seconds(o.beat + o.length)
         guard e > s, !o.hidden else { return nil }
@@ -88,13 +72,9 @@ extension Project {
         l.length = b - o.beat; r.id = UUID(); r.beat = b; r.length = o.beat + o.length - b
         r.offset += (seconds(b) - seconds(o.beat)) * o.speed
         l.leave.on = false; r.video.motion.on = false
-        if o.travel.on {
-            let g = o.travel, whole = seconds(o.beat + o.length) - seconds(o.beat), e = g.ease.at((seconds(b) - seconds(o.beat)) / whole)
-            let k = 1 + (g.scale - 1) * e, a = 1 + (g.opacity - 1) * e
-            l.travel = Travel(on: true, x: g.x * e, y: g.y * e, scale: k, turn: g.turn * e, opacity: a, ease: g.ease)
-            r.video.x += g.x * e; r.video.y += g.y * e; r.turn += g.turn * e; r.video.opacity *= a
-            r.resize(Swift.max(0.01, k))
-            r.travel = Travel(on: true, x: g.x * (1 - e), y: g.y * (1 - e), scale: g.scale / Swift.max(0.01, k), turn: g.turn * (1 - e), opacity: a > 0.001 ? g.opacity / a : 1, ease: g.ease)
+        if !o.keys.isEmpty {
+            var k = o; let i = k.addKey(b - o.beat)
+            l.keys = Array(k.keys[...i]); r.keys = k.keys[i...].map { var n = $0; n.id = UUID(); n.at -= b - o.beat; return n }
         }
         return (l, r)
     }

@@ -21,7 +21,7 @@ struct MixerView: View {
             MasterSheet(editor: editor)
                 .presentationDetents([.medium, .large])
         }
-        .sheet(item: $fx) { t in EffectsSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }
+        .sheet(item: $fx) { t in EffectsSheet(fx: editor.bind(t.id, \.fx, Effects())).presentationDetents([.medium, .large]) }
     }
     private var master: some View {
         VStack(spacing: 4) {
@@ -350,15 +350,13 @@ struct MasterSheet: View {
 }
 
 struct EffectsSheet: View {
-    let editor: Editor
-    let id: UUID
-    private var fx: Effects { editor.track(id)?.fx ?? Effects() }
+    @Binding var fx: Effects
     var body: some View {
         Form {
-            OrderSection(order: editor.bind(id, \.fx.order, FX.standard), all: FX.standard, isOn: { fx.isOn($0) },
+            OrderSection(order: $fx.order, all: FX.standard, isOn: { fx.isOn($0) },
                          presets: [("標準", FX.standard), ("声を前に出す", FX.voice)])
             ForEach(FX.tidy(fx.order, FX.standard)) { x in section(x) }
-            Button("全部元に戻す") { editor.editTrack(id) { $0.fx = Effects() } }
+            Button("全部元に戻す") { fx = Effects() }
         }
     }
     @ViewBuilder private func section(_ x: FX) -> some View {
@@ -366,40 +364,40 @@ struct EffectsSheet: View {
         case .eq: eq
         case .attack: attack
         case .comp: comp
-        case .ott: OTTSection(o: editor.bind(id, \.fx.ott, OTT()))
-        case .chorus: ChorusSection(c: editor.bind(id, \.fx.chorus, Chorus()))
-        case .reverb: ReverbSection(r: editor.bind(id, \.fx.reverb, Reverb()))
-        case .shock: ShockSection(shock: editor.bind(id, \.fx.shock, Shock()))
-        case .peak: PeakSection(peak: editor.bind(id, \.fx.peak, Peak()))
-        case .max: MaxSection(m: editor.bind(id, \.fx.max, LoudMax()))
+        case .ott: OTTSection(o: $fx.ott)
+        case .chorus: ChorusSection(c: $fx.chorus)
+        case .reverb: ReverbSection(r: $fx.reverb)
+        case .shock: ShockSection(shock: $fx.shock)
+        case .peak: PeakSection(peak: $fx.peak)
+        case .max: MaxSection(m: $fx.max)
         }
     }
     private var eq: some View {
         Section("イコライザー") {
-            Knob(title: "低音カット（Hz）", value: editor.bind(id, \.fx.lowCut, 20), range: 20...500, format: "%.0f")
-            Knob(title: "低音（dB）", value: editor.bind(id, \.fx.low, 0), range: -18...18)
-            Knob(title: "中音（dB）", value: editor.bind(id, \.fx.mid, 0), range: -18...18)
-            Knob(title: "中音の位置（Hz）", value: editor.bind(id, \.fx.midFreq, 1500), range: 200...6000, format: "%.0f")
-            Knob(title: "高音（dB）", value: editor.bind(id, \.fx.high, 0), range: -18...18)
+            Knob(title: "低音カット（Hz）", value: $fx.lowCut, range: 20...500, format: "%.0f")
+            Knob(title: "低音（dB）", value: $fx.low, range: -18...18)
+            Knob(title: "中音（dB）", value: $fx.mid, range: -18...18)
+            Knob(title: "中音の位置（Hz）", value: $fx.midFreq, range: 200...6000, format: "%.0f")
+            Knob(title: "高音（dB）", value: $fx.high, range: -18...18)
         }
     }
     private var attack: some View {
         Section {
-            Knob(title: "アタック（%）", value: editor.bind(id, \.fx.attack, 0), range: -100...100, format: "%+.0f")
+            Knob(title: "アタック（%）", value: $fx.attack, range: -100...100, format: "%+.0f")
             HStack {
                 ForEach([0.0, 10, 30, 60, 100], id: \.self) { v in
-                    Button(String(format: "%.0f", v)) { editor.editTrack(id) { $0.fx.attack = v } }.buttonStyle(.bordered)
+                    Button(String(format: "%.0f", v)) { fx.attack = v }.buttonStyle(.bordered)
                 }
             }
-            Knob(title: "余韻（%）", value: editor.bind(id, \.fx.sustain, 0), range: -100...100, format: "%+.0f")
+            Knob(title: "余韻（%）", value: $fx.sustain, range: -100...100, format: "%+.0f")
         } header: { Text("アタック") } footer: { Text("右へ回すほど、音の出だしだけが強くなります。マイナスにすると柔らかくなります") }
     }
     private var comp: some View {
         Section("コンプレッサー") {
-            Toggle("使う", isOn: editor.bind(id, \.fx.comp, false))
-            Knob(title: "かかり始め（dB）", value: editor.bind(id, \.fx.threshold, -18), range: -48...0)
-            Knob(title: "強さ（比率）", value: editor.bind(id, \.fx.ratio, 3), range: 1...20)
-            Knob(title: "持ち上げ（dB）", value: editor.bind(id, \.fx.makeup, 0), range: 0...18)
+            Toggle("使う", isOn: $fx.comp)
+            Knob(title: "かかり始め（dB）", value: $fx.threshold, range: -48...0)
+            Knob(title: "強さ（比率）", value: $fx.ratio, range: 1...20)
+            Knob(title: "持ち上げ（dB）", value: $fx.makeup, range: 0...18)
         }
     }
 }

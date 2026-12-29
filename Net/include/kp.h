@@ -11,9 +11,13 @@ void kp_fill(kp_image d, uint8_t y, uint8_t u, uint8_t v);
 /// 取り込み。縦横を 1/2^shift に縮め、時計回りに turn×90度回す。dは kp_size の大きさ
 void kp_size(int w, int h, int shift, int turn, int *dw, int *dh);
 void kp_import(const uint8_t *y, int ys, const uint8_t *uv, int uvs, int w, int h, int shift, int turn, kp_image d);
+/// blend 0:通常 1:加算 2:乗算 3:スクリーン
 /// m: 画面の点→元映像の点。box: 元映像の使う範囲。clip: 画面側で描いてよい範囲。
 /// 画面を縦に count 等分した index 番目だけを描く（複数のCPUで分担するため）
-void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const double *clip, double opacity, int index, int count);
+void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const double *clip, double opacity, int blend, int index, int count);
+typedef struct { double bright, contrast, saturation, hue, ty, tu, tv, ku, kv, range, soft; int mono, key, blur, mosaic; } kp_look;
+/// 色や輪郭の効果。dは同じ大きさで、抜き色を使うときは透明度も用意しておく
+void kp_paint(kp_image s, const kp_look *k, kp_image d);
 /// 色に透明度を掛けたRGBAを取り込む
 void kp_alpha(const uint8_t *rgba, int stride, kp_image d);
 void kp_rgba(kp_image s, uint8_t *out, int stride);

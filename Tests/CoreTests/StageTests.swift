@@ -99,7 +99,7 @@ final class StageTests: XCTestCase {
             var l = layer(TrackVideo(x: r(-1, 1), y: r(-1, 1), w: r(0.01, 2), h: r(0.01, 2), fill: .random(), zoom: r(0.1, 4), panX: r(-1, 1), panY: r(-1, 1)))
             l.scale = r(0.01, 5); l.turn = [0, 90, r(-360, 360)].randomElement()!; l.dx = r(-2, 2); l.flipX = .random(); l.flipY = .random()
             guard let k = l.place(34, 18, 64, 36) else { continue }
-            kp_draw(d, Bool.random() ? src.image : soft.image, k.m, k.box, [r(-9, 30), r(-9, 30), r(20, 90), r(20, 90)], r(0, 1), 0, 1)
+            kp_draw(d, Bool.random() ? src.image : soft.image, k.m, k.box, [r(-9, 30), r(-9, 30), r(20, 90), r(20, 90)], r(0, 1), Int32.random(in: 0...3), 0, 1)
             for i in 0..<pad { if raw[i] != 77 || raw[pad + w * h * 3 / 2 + i] != 77 { XCTFail("範囲外"); return } }
         }
     }
@@ -136,21 +136,70 @@ final class StageTests: XCTestCase {
         XCTAssertEqual(s.layers(1.75)[1].opacity, 0.5, accuracy: 1e-9); XCTAssertEqual(s.layers(2.5).count, 2)
         // 音のトラックがなくても作れる
         p.tracks = []; s = Stage(p); XCTAssertEqual(s.length, 3); XCTAssertEqual(s.layers(0.5).count, 1)
-        // 動画の音は見えないトラックになる
-        let q = p.sounding; XCTAssertEqual(q.tracks.count, 1); XCTAssertEqual(q.tracks[0].items[0].take.offset, 3); XCTAssertEqual(q.tracks[0].items[0].take.rate, 2); XCTAssertEqual(q.gains().count, 1)
-        p.media[0].silent = true; XCTAssertTrue(p.sounding.tracks.isEmpty); p.media[0].silent = false
         XCTAssertEqual(p.freeLayer(4, 5), 1); XCTAssertEqual(p.freeLayer(3, 5), 3)
         // 分けても見た目は変わらない
-        o.travel = Travel(on: true, x: 0.4, y: -0.2, scale: 2, turn: 90, opacity: 0.5); o.video.opacity = 0.8; p.objects = [o]
+        o.travel = Travel(on: true, x: 0.4, y: -0.2, scale: 2, turn: 90, opacity: 0.5, ease: Ease(kind: .back)); o.adopt(); XCTAssertEqual(o.keys.count, 2); o.video.opacity = 0.8; p.objects = [o]
         let a = Stage(p); let (x, y) = try XCTUnwrap(p.split(o, at: 3.5)); p.objects = [x, y]; let b = Stage(p)
         for t in stride(from: 1.01, to: 3, by: 0.13) {
             let u = a.layers(t)[0], v = b.layers(t)[0]; l = [u, v]
-            XCTAssertEqual(u.time, v.time, accuracy: 1e-6); XCTAssertEqual(u.opacity, v.opacity, accuracy: 0.03); XCTAssertEqual(u.turn, v.turn, accuracy: 1e-6)
+            XCTAssertEqual(u.time, v.time, accuracy: 1e-6); XCTAssertEqual(u.opacity, v.opacity, accuracy: 1e-6); XCTAssertEqual(u.turn, v.turn, accuracy: 1e-6)
             let f = u.place(1000, 1000, 1920, 1080)!, g = v.place(1000, 1000, 1920, 1080)!
-            if t < 1.75 || t > 2.99 { for i in [2, 5] { XCTAssertEqual(f.m[i], g.m[i], accuracy: 1) } }
+            for i in 0..<6 { XCTAssertEqual(f.m[i], g.m[i], accuracy: 1e-3) }
         }
         XCTAssertNil(p.split(o, at: 2)); XCTAssertEqual(try decodeProject(JSONEncoder().encode(p)), p)
         o.reverse = true; o.loop = true; XCTAssertEqual(p.cue(o)!.source(1.5), 56, accuracy: 1e-9)
+    }
+    func testLink() {
+        var p = sample(); let m = p.media[0]; p.tracks = []
+        var o = VisualObject(name: "v", kind: .movie, layer: 2, beat: 2, length: 4, media: m.id, offset: 3); o.keys = [KeyFrame(at: 0), KeyFrame(at: 4, pose: Pose(x: 1))]
+        func step(_ f: (inout Project) -> Void) { let q = p; f(&p); p.link(from: q) }
+        step { $0.objects = [o] }
+        XCTAssertEqual(p.tracks.count, 1); XCTAssertEqual(p.tracks[0].film, 2); XCTAssertEqual(p.tracks[0].items[0].id, o.id); XCTAssertEqual(p.tracks[0].items[0].take.offset, 3)
+        XCTAssertFalse(p.hasFilm(p.tracks[0])); XCTAssertEqual(Stage(p).rows.count, 1)
+        step { $0.objects[0].beat = 5; $0.objects[0].speed = 2 }; XCTAssertEqual(p.tracks[0].items[0].beat, 5); XCTAssertEqual(p.tracks[0].items[0].take.rate, 2)
+        step { $0.tracks[0].items[0].beat = 1; $0.tracks[0].items[0].take.offset = 4 }; XCTAssertEqual(p.objects[0].beat, 1); XCTAssertEqual(p.objects[0].offset, 4)
+        step { $0.tracks[0].items[0].fx = Effects() }; step { $0.objects[0].layer = 5 }
+        XCTAssertEqual(p.tracks.map(\.film), [5]); XCTAssertNotNil(p.tracks[0].items[0].fx)
+        // 配置画面で分けると、映像も分かれて動きが続く
+        step { q in let (l, r) = q.split(q.tracks[0].items[0], at: 3)!; q.tracks[0].items = [l, r] }
+        XCTAssertEqual(p.objects.count, 2); XCTAssertEqual(p.objects[1].beat, 3); XCTAssertEqual(p.objects[1].offset, 6, accuracy: 1e-9); XCTAssertEqual(p.objects[1].pose(0).x, 0.5, accuracy: 1e-9); XCTAssertEqual(p.objects[1].layer, 5)
+        step { $0.objects.remove(at: 1) }; XCTAssertEqual(p.tracks[0].items.count, 1)
+        step { $0.objects[0].sound = false }; XCTAssertTrue(p.tracks[0].items[0].mute); step { $0.objects[0].sound = true }; XCTAssertFalse(p.tracks[0].items[0].mute)
+        step { $0.tracks[0].items = [] }; XCTAssertEqual(p.objects.count, 1); XCTAssertFalse(p.objects[0].sound)
+        // 映像だけの変更は、音の作り直しにならない
+        step { $0.objects[0].sound = true }; let s = p.soundOnly; step { $0.objects[0].video.x = 0.3; $0.objects[0].keys = [] }; XCTAssertEqual(p.soundOnly, s)
+        let q = p; p.link(from: nil); XCTAssertEqual(p, q)
+        p.tempo = [TempoEvent(beat: 0, bpm: 90)]; XCTAssertEqual(Stage(p, last: (q, Stage(q))).rows, Stage(p).rows)
+    }
+    func testKeys() {
+        var o = VisualObject(length: 8); o.keys = [KeyFrame(at: 1, pose: Pose(x: 0), ease: Ease(kind: .elastic, side: .out)), KeyFrame(at: 5, pose: Pose(x: 1, scale: 2, turn: 90))]
+        XCTAssertEqual(o.pose(0).x, 0); XCTAssertEqual(o.pose(9).scale, 2)
+        let before = stride(from: 0.0, to: 6, by: 0.1).map { o.pose($0).x }
+        XCTAssertEqual(o.addKey(3), 1); XCTAssertEqual(o.addKey(2.2), 1); XCTAssertEqual(o.addKey(3.01), 2); XCTAssertEqual(o.keys.count, 4)
+        for (i, v) in before.enumerated() { XCTAssertEqual(o.pose(Double(i) * 0.1).x, v, accuracy: 1e-6) }      // キーを足しても動きは同じ
+        o.removeKey(o.keys[1].id); XCTAssertEqual(o.keys.count, 3)
+        o.video = TrackVideo(x: 0.2, y: 0.2, w: 0.2, h: 0.4); let v = o.shown(8); XCTAssertEqual(v.w, 0.4, accuracy: 1e-9); XCTAssertEqual(v.x + v.w / 2, 1.3, accuracy: 1e-9)
+    }
+    func testLook() {
+        let src = gradient(320, 180), out = Still(320, 180)
+        func go(_ f: (inout Look) -> Void) { var l = layer(TrackVideo()); f(&l.video.look); out.fill(VideoSettings()); out.draw([l], threads: 3) { _ in (src, 320, 180) } }
+        go { $0.bright = 0.1 }; XCTAssertEqual(Int(out.bytes[160]), 142, accuracy: 1)
+        go { $0.saturation = 0 }; XCTAssertEqual(out.bytes[320 * 225], 128)
+        go { $0.mosaic = 0.2 }; XCTAssertEqual(out.bytes[0], out.bytes[35]); XCTAssertNotEqual(out.bytes[0], out.bytes[36])
+        go { $0.blur = 0.05 }; XCTAssertEqual(Int(out.bytes[90 * 320 + 160]), 120, accuracy: 2); XCTAssertGreaterThan(out.bytes[0], 20)
+        go { $0.left = 0.5 }; XCTAssertEqual(out.bytes[100], 16); XCTAssertEqual(out.bytes[200], src.bytes[200])
+        go { $0.mono = true; $0.tone = Paint(r: 1, g: 1, b: 1) }; XCTAssertEqual(Int(out.bytes[320 * 225]), 128, accuracy: 1)
+        // 色を抜くと背景が見える
+        let green = Still(64, 64); var g = VideoSettings(); g.green = 1; green.fill(g); var l = layer(TrackVideo()); l.video.look.key = true; XCTAssertFalse(l.covers)
+        out.fill(VideoSettings()); out.draw([l]) { _ in (green, 64, 64) }; XCTAssertEqual(out.bytes[90 * 320 + 160], 16)
+        go { $0.key = true }; XCTAssertEqual(out.bytes[160], src.bytes[160])
+        // 加算・乗算、影、並べる
+        var w = VideoSettings(); w.red = 0.5; w.green = 0.5; w.blue = 0.5
+        for (b, want) in [(Blend.add, 230), (.multiply, 68), (.screen, 178)] { var l = layer(TrackVideo()); l.video.look.blend = b; out.fill(w); out.draw([l]) { _ in (src, 320, 180) }; XCTAssertEqual(Int(out.bytes[160]), want, accuracy: 3, b.label) }
+        l = layer(TrackVideo(x: 0.4, y: 0.4, w: 0.2, h: 0.2)); l.video.look.shadow = true; l.video.look.shadowY = 0.1; l.video.look.across = 3; out.fill(w); out.draw([l]) { _ in (src, 320, 180) }
+        XCTAssertLessThan(out.bytes[115 * 320 + 160], 100); XCTAssertNotEqual(out.bytes[90 * 320 + 100], 126); XCTAssertEqual(out.bytes[90 * 320 + 50], 126)
+        var k = Look(); k.shakeX = 0.1; XCTAssertNotEqual(k.shake(0.1).0, k.shake(0.3).0); XCTAssertEqual(k.shake(0.1).0, k.shake(0.101).0); XCTAssertLessThanOrEqual(abs(k.shake(5).0), 0.1)
+        let a = gradient(640, 360); k = Look(); k.blur = 0.02; let t = Date(); for _ in 0..<5 { _ = a.painted(k, blur: 10, mosaic: 0) }; print("PERF 640x360のぼかし \(Date().timeIntervalSince(t) * 200)ms")
     }
     /// 透明な画像を重ねても、縁が黒ずまない
     func testAlpha() {

@@ -18,6 +18,7 @@ final class Reel: @unchecked Sendable {
     private final class Tape {
         let asset: AVURLAsset, track: AVAssetTrack, w: Int, h: Int, turn: Int
         let gate = NSLock()
+        var light = false
         var reader: AVAssetReader?, output: AVAssetReaderTrackOutput?, spare: CMSampleBuffer?, next = -1, used = 0
         init(_ a: AVURLAsset, _ t: AVAssetTrack, _ size: CGSize, _ m: CGAffineTransform) {
             asset = a; track = t; w = Int(size.width); h = Int(size.height)
@@ -35,19 +36,25 @@ final class Reel: @unchecked Sendable {
     private var stills: [Drawing.Key: (still: Still, used: Int)] = [:]
     private var files: [UUID: URL] = [:]
     private let limit: Int, fps: Double
-    private let loader = DispatchQueue(label: "reel", qos: .userInitiated)
+    private let loader = DispatchQueue(label: "reel", qos: .userInitiated, attributes: .concurrent)
     /// falseになったら待つのをやめる
     var alive: () -> Bool = { true }
 
     init(limitMB: Int, fps: Int) { limit = limitMB * 1_048_576; self.fps = Double(fps) }
 
-    func open(_ media: [Media], in dir: URL) async {
+    /// proxy: 軽い映像があればそれを使う。あとからできたときは差し替える
+    func open(_ media: [Media], in dir: URL, proxy: Bool = false) async {
         lock.withLock { for m in media where m.still { files[m.id] = dir.appendingPathComponent(m.file) } }
-        for m in media where m.hasVideo && lock.withLock({ tapes[m.id] == nil }) {
-            let a = AVURLAsset(url: dir.appendingPathComponent(m.file))
+        for m in media where m.hasVideo {
+            let light = proxy && Proxy.ready(m.id, dir)
+            if lock.withLock({ tapes[m.id].map { $0.light || !light } ?? false }) { continue }
+            let a = AVURLAsset(url: light ? Proxy.url(m.id, dir) : dir.appendingPathComponent(m.file))
             guard let t = try? await a.loadTracks(withMediaType: .video).first, let (size, turn) = try? await t.load(.naturalSize, .preferredTransform) else { continue }
-            let tape = Tape(a, t, size, turn)
-            lock.withLock { tapes[m.id] = tape }
+            let tape = Tape(a, t, size, turn); tape.light = light
+            lock.withLock {
+                tapes[m.id] = tape
+                for (k, v) in parts where k.media == m.id { total -= v.bytes; parts[k] = nil }
+            }
         }
     }
     var error: Error? { lock.withLock { trouble } }
@@ -96,7 +103,7 @@ final class Reel: @unchecked Sendable {
     func prepare(_ l: Layer, _ cw: Double, _ ch: Double) { if l.object != nil { return }; if let k = key(l, cw, ch), !has(k) { request(k) } }
     private func has(_ k: Key) -> Bool { lock.withLock { parts[k] != nil } }
     private func request(_ k: Key) {
-        guard lock.withLock({ loading.count < 12 && loading.insert(k).inserted }) else { return }
+        guard lock.withLock({ loading.count < 3 && loading.insert(k).inserted }) else { return }
         loader.async { [weak self] in guard let self else { return }; self.load(k); _ = self.lock.withLock { self.loading.remove(k) } }
     }
 
@@ -121,6 +128,7 @@ final class Reel: @unchecked Sendable {
         }
         let bytes = frames.reduce(0) { $0 + $1.picture.size }
         lock.withLock {
+            guard tapes[k.media] === t else { return }
             clock += 1; parts[k] = Part(frames: frames, bytes: bytes, used: clock); total += bytes
             while total > limit, parts.count > 1, let old = parts.filter({ $0.key != k }).min(by: { $0.value.used < $1.value.used }) { total -= old.value.bytes; parts[old.key] = nil }
         }

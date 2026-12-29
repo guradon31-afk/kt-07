@@ -24,6 +24,9 @@ struct ItemSheet: View {
                     source(i)
                     place(i)
                     fades(i)
+                    Section("エフェクト") {
+                        NavigationLink { EffectsSheet(fx: Binding(get: { items.first?.fx ?? Effects() }, set: { v in editor.editItems(ids) { $0.fx = v } })).navigationTitle("このアイテムのエフェクト") } label: { LabeledContent("FX", value: i.fx?.active == true ? "使用中" : "なし") }
+                    }
                     options(i)
                     takes(i)
                     take(i)

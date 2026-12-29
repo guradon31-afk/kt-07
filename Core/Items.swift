@@ -170,6 +170,7 @@ struct Item: Codable, Hashable, Identifiable {
     var timebase: Timebase?     // nilはプロジェクトの設定
     var overlap: Overlap?
     var volume = 0.0
+    var fx: Effects?            // このアイテムだけの効果
 
     var take: Take {
         get { takes[min(max(0, active), takes.count - 1)] }
@@ -554,6 +555,16 @@ func renderItems(_ t: Track, _ p: Project, _ cache: inout ItemCache, _ load: Sou
             }
             let g = Float(pow(10, (take.volume + x.item.volume) / 20)) * (take.invert ? -1 : 1)
             let gl = g * Float(min(1, 1 - take.pan)), gr = g * Float(min(1, 1 + take.pan))
+            if let fx = x.item.fx, fx.active {
+                // 残響が切れないよう、後ろに余白を足してから掛ける
+                let tail = fx.reverb.on ? Int(3 * sampleRate) : fx.chorus.on ? Int(0.2 * sampleRate) : 0
+                var a = Array(s.l[0..<c]) + [Float](repeating: 0, count: tail); var b: [Float]? = Array(sr[0..<c]) + [Float](repeating: 0, count: tail)
+                for i in 0..<c { let f = Float(fadeGain(Double(i) / sampleRate, x.length, x.fadeIn, x.fadeOut)); a[i] *= f; b![i] *= f }
+                fx.apply(&a, &b)
+                if l.count < at + a.count { let more = [Float](repeating: 0, count: at + a.count - l.count); l += more; r += more }
+                for i in a.indices { l[at + i] += a[i] * gl; r[at + i] += b![i] * gr }
+                continue
+            }
             let i0 = min(c, Int(x.fadeIn.length * sampleRate) + 1), o0 = max(0, c - Int(x.fadeOut.length * sampleRate) - 1)
             for i in 0..<c {
                 let f: Float = i < i0 || i >= o0 ? Float(fadeGain(Double(i) / sampleRate, x.length, x.fadeIn, x.fadeOut)) : 1
@@ -593,9 +604,9 @@ func decodeProject(_ data: Data) throws -> Project {
     let fxBase = try object(Effects()), videoBase = try object(TrackVideo())
     let takeBase = try object(Take()), itemBase = try object(Item(beat: 0, length: 1))
     p["media"] = fill(p["media"], ["made": false, "still": false, "silent": false])
-    let objectBase = try object(VisualObject())
+    let objectBase = try object(VisualObject()), keyBase = try object(KeyFrame())
     let placedObjects = p["objects"] as? [[String: Any]] ?? []
-    p["objects"] = placedObjects.map { (o: [String: Any]) -> [String: Any] in deep(o, objectBase) }
+    p["objects"] = placedObjects.map { (o: [String: Any]) -> [String: Any] in deep(o, objectBase).merging(["keys": (o["keys"] as? [[String: Any]] ?? []).map { (k: [String: Any]) -> [String: Any] in deep(k, keyBase) }]) { _, b in b } }
     p["tracks"] = fill(p["tracks"], try object(Track(name: ""))).map { t -> [String: Any] in
         var t = t
         if var fx = t["fx"] as? [String: Any] {
@@ -605,11 +616,12 @@ func decodeProject(_ data: Data) throws -> Project {
         }
         t["video"] = deep(t["video"], videoBase)
         t["items"] = fill(t["items"], itemBase).map { i -> [String: Any] in
-            var i = i; i["takes"] = fill(i["takes"], takeBase); return i
+            var i = i; i["takes"] = fill(i["takes"], takeBase); if let f = i["fx"] as? [String: Any] { i["fx"] = f.merging(fxBase) { a, _ in a } }; return i
         }
         return t
     }
     var out = try JSONDecoder().decode(Project.self, from: JSONSerialization.data(withJSONObject: p))
+    for i in out.objects.indices { out.objects[i].adopt() }
     for i in out.media.indices { out.media[i].name = cleanName(out.media[i].name) }
     for t in out.tracks.indices { for i in out.tracks[t].items.indices { for k in out.tracks[t].items[i].takes.indices {
         out.tracks[t].items[i].takes[k].name = cleanName(out.tracks[t].items[i].takes[k].name)
