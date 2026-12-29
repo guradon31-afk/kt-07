@@ -9,6 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: swift test -c release -Xswiftc -enable-testing
+      - run: bash Encode/build.sh
       - run: brew install xcodegen && xcodegen generate
       - name: compile
         run: |

@@ -13,6 +13,10 @@ targets:
       - path: Stretch
         excludes: ["third/**"]
       - Net
+      - path: Encode
+        excludes: ["x264/**", "build.sh"]
+      - path: LICENSE
+        buildPhase: resources
     dependencies:
       - sdk: Accelerate.framework
     scheme: {}
@@ -24,6 +28,7 @@ targets:
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         ITSAppUsesNonExemptEncryption: false
+        NSPhotoLibraryAddUsageDescription: "書き出した動画を写真に保存します"
         BGTaskSchedulerPermittedIdentifiers: ["$(PRODUCT_BUNDLE_IDENTIFIER).work.*"]
     settings:
       base:
@@ -31,9 +36,12 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: App/Bridge.h
         CLANG_CXX_LANGUAGE_STANDARD: c++17
         GCC_OPTIMIZATION_LEVEL: 3
+        HEADER_SEARCH_PATHS: "$(SRCROOT)/out264/include"
+        LIBRARY_SEARCH_PATHS: "$(SRCROOT)/out264/lib"
+        OTHER_LDFLAGS: "-lx264"
         SWIFT_VERSION: "5.0"
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.14.1"
+        MARKETING_VERSION: "0.15.0"
         CURRENT_PROJECT_VERSION: "2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES

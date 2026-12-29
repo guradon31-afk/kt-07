@@ -85,13 +85,14 @@ struct Track: Codable, Equatable, Identifiable {
     var items: [Item] = []
     var fadeOn = false          // トラック共通のフェードを全アイテム・全音符に使う
     var fadeIn = Fade(), fadeOut = Fade()
+    var video = TrackVideo()
 
     /// 音量・パン以外（＝鳴らし直しが必要な設定）が同じか
     func sameSound(_ o: Track) -> Bool {
         var a = self, b = o
         for k in [\Track.volume, \Track.pan] { a[keyPath: k] = 0; b[keyPath: k] = 0 }
         for k in [\Track.mute, \Track.solo] { a[keyPath: k] = false; b[keyPath: k] = false }
-        a.name = ""; b.name = ""
+        a.name = ""; b.name = ""; a.video = TrackVideo(); b.video = TrackVideo()
         return a == b
     }
 }
@@ -112,6 +113,7 @@ struct Project: Codable, Equatable, Identifiable {
     var masterOrder = FX.master
     var overlap = Overlap.crossfade
     var timebase = Timebase.position
+    var video = VideoSettings()
 
     func seconds(_ beat: Double) -> Double {
         var t = 0.0

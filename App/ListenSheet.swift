@@ -223,6 +223,7 @@ struct ListenSheet: View {
     }
     private func run(_ notes: Bool) {
         guard let s = song else { return }
+        if Filmer.shared.running { work.error = "動画の書き出しが終わってから試してください"; return }
         if editor.playing { editor.toggle() }
         reset()
         work.start(editor.dir.appendingPathComponent(s.file), project: editor.project.id, media: s.id, seconds: seconds, kind: notes ? kinds.first { $0.id == kind } : nil,

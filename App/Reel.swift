@@ -1,0 +1,161 @@
+import AVFoundation
+import UIKit
+
+/// アプリが前に出ているか。動画の読み込みは、裏に回ると止められることがある
+enum Front {
+    private static let lock = NSLock()
+    private static var on = true
+    static var active: Bool { get { lock.withLock { on } } set { lock.withLock { on = newValue } } }
+}
+
+/// 元の動画から必要なコマを取り出し、使う大きさに縮めて覚えておく
+final class Reel: @unchecked Sendable {
+    private static let span = 0.5               // まとめて読む長さ（秒）
+    private struct Key: Hashable { var media: UUID; var level: Int; var part: Int }
+    private struct Part { var frames: [(at: Double, picture: Picture)]; var bytes: Int; var used: Int }
+
+    /// 動画1本の読み取り役。続きを読むときは開き直さない
+    private final class Tape {
+        let asset: AVURLAsset, track: AVAssetTrack, w: Int, h: Int, turn: Int
+        let gate = NSLock()
+        var reader: AVAssetReader?, output: AVAssetReaderTrackOutput?, spare: CMSampleBuffer?, next = -1, used = 0
+        init(_ a: AVURLAsset, _ t: AVAssetTrack, _ size: CGSize, _ m: CGAffineTransform) {
+            asset = a; track = t; w = Int(size.width); h = Int(size.height)
+            turn = (Int((atan2(m.b, m.a) * 2 / .pi).rounded()) + 4) % 4
+        }
+        func close() { reader?.cancelReading(); reader = nil; output = nil; spare = nil; next = -1 }
+    }
+
+    private let lock = NSLock()
+    private var parts: [Key: Part] = [:]
+    private var loading: Set<Key> = []
+    private var tapes: [UUID: Tape] = [:]
+    private var clock = 0, total = 0
+    private var trouble: Error?
+    private let limit: Int, fps: Double
+    private let loader = DispatchQueue(label: "reel", qos: .userInitiated)
+    /// falseになったら待つのをやめる
+    var alive: () -> Bool = { true }
+
+    init(limitMB: Int, fps: Int) { limit = limitMB * 1_048_576; self.fps = Double(fps) }
+
+    func open(_ media: [Media], in dir: URL) async {
+        for m in media where m.hasVideo && lock.withLock({ tapes[m.id] == nil }) {
+            let a = AVURLAsset(url: dir.appendingPathComponent(m.file))
+            guard let t = try? await a.loadTracks(withMediaType: .video).first, let (size, turn) = try? await t.load(.naturalSize, .preferredTransform) else { continue }
+            let tape = Tape(a, t, size, turn)
+            lock.withLock { tapes[m.id] = tape }
+        }
+    }
+    var error: Error? { lock.withLock { trouble } }
+    func purge() { lock.withLock { parts = [:]; total = 0 } }
+
+    /// 回転を直した後の元の大きさ
+    func size(_ id: UUID) -> (Double, Double)? {
+        guard let t = lock.withLock({ tapes[id] }) else { return nil }
+        return t.turn % 2 == 0 ? (Double(t.w), Double(t.h)) : (Double(t.h), Double(t.w))
+    }
+    private func key(_ l: Layer, _ cw: Double, _ ch: Double) -> Key? {
+        guard let (w, h) = size(l.media) else { return nil }
+        var level = 0
+        while level < 4, l.zoomFactor(w, h, cw, ch) * Double(2 << level) <= 1.01 { level += 1 }
+        return Key(media: l.media, level: level, part: max(0, Int(l.time / Self.span)))
+    }
+
+    /// wait がfalseなら、まだ読めていないときはnilを返して裏で読み始める
+    func frame(_ l: Layer, _ cw: Double, _ ch: Double, wait: Bool) -> (Picture, Double, Double)? {
+        guard var k = key(l, cw, ch), let (w, h) = size(l.media) else { return nil }
+        for _ in 0..<4 {
+            if !has(k) { if wait { load(k) } else { request(k); return nil } }
+            let p: Picture? = lock.withLock {
+                guard var q = parts[k] else { return nil }
+                clock += 1; q.used = clock; parts[k] = q
+                return (q.frames.last { $0.at <= l.time + 0.002 } ?? q.frames.first)?.picture
+            }
+            if let p { return (p, w, h) }
+            if k.part == 0 { return nil }
+            k.part -= 1                      // 動画の終わりを過ぎたら、最後のコマまで戻る
+        }
+        return nil
+    }
+    func prepare(_ l: Layer, _ cw: Double, _ ch: Double) { if let k = key(l, cw, ch), !has(k) { request(k) } }
+    private func has(_ k: Key) -> Bool { lock.withLock { parts[k] != nil } }
+    private func request(_ k: Key) {
+        guard lock.withLock({ loading.count < 12 && loading.insert(k).inserted }) else { return }
+        loader.async { [weak self] in guard let self else { return }; self.load(k); _ = self.lock.withLock { self.loading.remove(k) } }
+    }
+
+    private func load(_ k: Key) {
+        guard let t = lock.withLock({ tapes[k.media] }) else { return }
+        t.gate.lock(); defer { t.gate.unlock() }
+        if has(k) { return }
+        var frames: [(at: Double, picture: Picture)] = []
+        while alive() {
+            do { frames = try read(t, k); break }
+            catch {
+                t.close()
+                let e = error as NSError
+                // 裏に回って止められたときは、前に戻るまで待ってやり直す
+                if e.code == AVError.Code.operationInterrupted.rawValue || !Front.active {
+                    repeat { Thread.sleep(forTimeInterval: 0.3) } while !Front.active && alive()
+                    continue
+                }
+                lock.withLock { trouble = error }
+                break
+            }
+        }
+        let bytes = frames.reduce(0) { $0 + $1.picture.size }
+        lock.withLock {
+            clock += 1; parts[k] = Part(frames: frames, bytes: bytes, used: clock); total += bytes
+            while total > limit, parts.count > 1, let old = parts.filter({ $0.key != k }).min(by: { $0.value.used < $1.value.used }) { total -= old.value.bytes; parts[old.key] = nil }
+        }
+    }
+
+    private func read(_ t: Tape, _ k: Key) throws -> [(at: Double, picture: Picture)] {
+        let from = Double(k.part) * Self.span, to = from + Self.span
+        if t.next != k.part || t.reader == nil {
+            t.close(); trim(except: t)
+            let r = try AVAssetReader(asset: t.asset)
+            let o = AVAssetReaderTrackOutput(track: t.track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+            o.alwaysCopiesSampleData = false
+            r.add(o); r.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 60_000), duration: .positiveInfinity)
+            guard r.startReading() else { throw r.error ?? AppError("動画を読めません") }
+            t.reader = r; t.output = o
+        }
+        lock.withLock { clock += 1; t.used = clock }
+        var out: [(at: Double, picture: Picture)] = []
+        while true {
+            let done: Bool = try autoreleasepool {
+                let b: CMSampleBuffer
+                if let s = t.spare { b = s; t.spare = nil }
+                else if let s = t.output?.copyNextSampleBuffer() { b = s }
+                else {
+                    if t.reader?.status == .failed { throw t.reader?.error ?? AppError("動画を読めません") }
+                    return true
+                }
+                let at = CMSampleBufferGetPresentationTimeStamp(b).seconds
+                if at >= to - 1e-6 { t.spare = b; return true }
+                // 書き出しより細かいコマは間引く
+                if let l = out.last, at - l.at < 0.7 / fps { return false }
+                guard let img = CMSampleBufferGetImageBuffer(b) else { return false }
+                CVPixelBufferLockBaseAddress(img, .readOnly); defer { CVPixelBufferUnlockBaseAddress(img, .readOnly) }
+                guard let y = CVPixelBufferGetBaseAddressOfPlane(img, 0)?.assumingMemoryBound(to: UInt8.self), let uv = CVPixelBufferGetBaseAddressOfPlane(img, 1)?.assumingMemoryBound(to: UInt8.self) else { return false }
+                let w = Int32(CVPixelBufferGetWidth(img)), h = Int32(CVPixelBufferGetHeight(img)); var a: Int32 = 0, c: Int32 = 0
+                kp_size(w, h, Int32(k.level), Int32(t.turn), &a, &c)
+                let p = Picture(Int(a), Int(c))
+                kp_import(y, Int32(CVPixelBufferGetBytesPerRowOfPlane(img, 0)), uv, Int32(CVPixelBufferGetBytesPerRowOfPlane(img, 1)), w, h, Int32(k.level), Int32(t.turn), p.image)
+                out.append((at, p))
+                return false
+            }
+            if done { break }
+        }
+        t.next = k.part + 1
+        if t.spare == nil { t.close() }
+        return out
+    }
+    /// 同時に開いておく動画の数を抑える
+    private func trim(except t: Tape) {
+        let open = lock.withLock { tapes.values.filter { $0 !== t && $0.reader != nil }.sorted { $0.used < $1.used } }
+        for o in open.dropLast(3) where o.gate.try() { o.close(); o.gate.unlock() }
+    }
+}

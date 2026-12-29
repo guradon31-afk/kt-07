@@ -582,9 +582,15 @@ func decodeProject(_ data: Data) throws -> Project {
     func fill(_ list: Any?, _ base: [String: Any]) -> [[String: Any]] {
         (list as? [[String: Any]] ?? []).map { $0.merging(base) { a, _ in a } }
     }
+    /// 入れ子の設定も、足りない項目だけを補う
+    func deep(_ a: Any?, _ base: [String: Any]) -> [String: Any] {
+        guard let a = a as? [String: Any] else { return base }
+        return a.merging(base) { x, y in (y as? [String: Any]).map { deep(x, $0) } ?? x }
+    }
     guard var p = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
     p.merge(try object(Project(name: ""))) { a, _ in a }
-    let fxBase = try object(Effects())
+    p["video"] = deep(p["video"], try object(VideoSettings()))
+    let fxBase = try object(Effects()), videoBase = try object(TrackVideo())
     let takeBase = try object(Take()), itemBase = try object(Item(beat: 0, length: 1))
     p["media"] = fill(p["media"], ["made": false])
     p["tracks"] = fill(p["tracks"], try object(Track(name: ""))).map { t -> [String: Any] in
@@ -594,6 +600,7 @@ func decodeProject(_ data: Data) throws -> Project {
             if fx["order"] == nil, fx["loudFirst"] as? Bool == true { fx["order"] = FX.voice.map(\.rawValue) }
             t["fx"] = fx.merging(fxBase) { a, _ in a }
         }
+        t["video"] = deep(t["video"], videoBase)
         t["items"] = fill(t["items"], itemBase).map { i -> [String: Any] in
             var i = i; i["takes"] = fill(i["takes"], takeBase); return i
         }

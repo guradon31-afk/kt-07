@@ -1,0 +1,239 @@
+import SwiftUI
+import AVFoundation
+import VideoToolbox
+
+/// 映像を1コマずつ圧縮するもの
+private protocol Squeezer {
+    var sets: (Data, Data)? { get }
+    func add(_ p: Picture, _ i: Int, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws
+    func finish(_ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws
+}
+
+private final class X264: Squeezer {
+    private let e: OpaquePointer
+    init(_ s: VideoSettings, frames: Int, pass: Int, stats: String) throws {
+        let c = s.encoding; var err = [CChar](repeating: 0, count: 400), held: [UnsafeMutablePointer<CChar>] = []
+        defer { held.forEach { free($0) } }
+        func text(_ v: String) -> UnsafePointer<CChar>? { guard let p = strdup(v) else { return nil }; held.append(p); return UnsafePointer(p) }
+        var o = kx_options()
+        o.w = Int32(s.width); o.h = Int32(s.height); o.fps = Int32(s.fps); o.frames = Int32(frames)
+        o.preset = text(c.preset); o.tune = Encoding.tunes.dropFirst().contains(c.tune) ? text(c.tune) : nil; o.profile = text(c.profile)
+        o.crf = c.crf; o.bitrate = c.mode == .quality ? 0 : Int32(c.bitrate); o.pass = Int32(pass); o.stats = text(stats)
+        o.keyint = Int32(c.keyint); o.bframes = c.profile == "baseline" ? 0 : Int32(c.bframes); o.ref = Int32(c.ref); o.extra = text(c.extra)
+        guard let e = kx_open(&o, &err, 400) else { throw AppError(String(cString: err)) }
+        self.e = e
+    }
+    deinit { kx_close(e) }
+    var sets: (Data, Data)? {
+        var s: UnsafePointer<UInt8>?, p: UnsafePointer<UInt8>?, sn: Int32 = 0, pn: Int32 = 0
+        kx_sets(e, &s, &sn, &p, &pn)
+        guard let s, let p else { return nil }
+        return (Data(bytes: s, count: Int(sn)), Data(bytes: p, count: Int(pn)))
+    }
+    private func give(_ r: Int32, _ k: kx_packet, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
+        if r < 0 { throw AppError("x264の圧縮に失敗しました") }
+        if r > 0 { try out(UnsafeRawBufferPointer(start: k.data, count: Int(k.size)), Int(k.pts), Int(k.dts), k.key != 0) }
+    }
+    func add(_ p: Picture, _ i: Int, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
+        let m = p.image; var k = kx_packet()
+        try give(kx_encode(e, m.y, m.u, m.v, Int64(i), &k), k, out)
+    }
+    func finish(_ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
+        while kx_waiting(e) > 0 { var k = kx_packet(); try give(kx_encode(e, nil, nil, nil, 0, &k), k, out) }
+    }
+}
+
+/// iPhoneの圧縮回路を使う標準方式
+private final class Quick: Squeezer {
+    private var session: VTCompressionSession?
+    private let lock = NSLock()
+    private var ready: [(CMSampleBuffer, Int)] = []
+    private var bad: OSStatus = noErr
+    private(set) var sets: (Data, Data)?
+    private let s: VideoSettings
+    init(_ s: VideoSettings) throws {
+        self.s = s
+        let attrs = [kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary] as CFDictionary
+        let r = VTCompressionSessionCreate(allocator: nil, width: Int32(s.width), height: Int32(s.height), codecType: kCMVideoCodecType_H264, encoderSpecification: nil, imageBufferAttributes: attrs, compressedDataAllocator: nil, outputCallback: nil, refcon: nil, compressionSessionOut: &session)
+        guard r == noErr, let session else { throw AppError("標準方式の圧縮を始められません（\(r)）") }
+        let c = s.encoding, auto = Double(s.width * s.height * s.fps) * 0.12 * pow(2, (20 - c.crf) / 6)
+        let rate = c.mode == .quality ? Int(auto) : c.bitrate * 1000
+        let set: [(CFString, CFTypeRef)] = [
+            (kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel), (kVTCompressionPropertyKey_AverageBitRate, rate as CFNumber),
+            (kVTCompressionPropertyKey_MaxKeyFrameInterval, c.keyint as CFNumber), (kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse),
+            (kVTCompressionPropertyKey_RealTime, kCFBooleanFalse), (kVTCompressionPropertyKey_ExpectedFrameRate, s.fps as CFNumber),
+            (kVTCompressionPropertyKey_ColorPrimaries, kCVImageBufferColorPrimaries_ITU_R_709_2), (kVTCompressionPropertyKey_TransferFunction, kCVImageBufferTransferFunction_ITU_R_709_2), (kVTCompressionPropertyKey_YCbCrMatrix, kCVImageBufferYCbCrMatrix_ITU_R_709_2),
+        ]
+        for (k, v) in set { VTSessionSetProperty(session, key: k, value: v) }
+    }
+    deinit { if let session { VTCompressionSessionInvalidate(session) } }
+    func add(_ p: Picture, _ i: Int, _ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
+        guard let session, let pool = VTCompressionSessionGetPixelBufferPool(session) else { throw AppError("圧縮が中断されました。アプリを開いたままもう一度試してください") }
+        var b: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, pool, &b)
+        guard let b else { throw AppError("メモリが足りません") }
+        CVPixelBufferLockBaseAddress(b, [])
+        if let y = CVPixelBufferGetBaseAddressOfPlane(b, 0), let uv = CVPixelBufferGetBaseAddressOfPlane(b, 1) {
+            kp_nv12(p.image, y.assumingMemoryBound(to: UInt8.self), Int32(CVPixelBufferGetBytesPerRowOfPlane(b, 0)), uv.assumingMemoryBound(to: UInt8.self), Int32(CVPixelBufferGetBytesPerRowOfPlane(b, 1)))
+        }
+        CVPixelBufferUnlockBaseAddress(b, [])
+        let r = VTCompressionSessionEncodeFrame(session, imageBuffer: b, presentationTimeStamp: CMTime(value: CMTimeValue(i), timescale: CMTimeScale(s.fps)), duration: CMTime(value: 1, timescale: CMTimeScale(s.fps)), frameProperties: nil, infoFlagsOut: nil) { [weak self] st, _, sample in
+            guard let self else { return }
+            self.lock.withLock { if st != noErr { self.bad = st } else if let sample { self.ready.append((sample, i)) } }
+        }
+        if r != noErr { throw AppError("標準方式の圧縮に失敗しました（\(r)）") }
+        try drain(out)
+    }
+    func finish(_ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
+        if let session { VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid) }
+        try drain(out)
+    }
+    private func drain(_ out: (UnsafeRawBufferPointer, Int, Int, Bool) throws -> Void) throws {
+        let (list, st) = lock.withLock { () -> ([(CMSampleBuffer, Int)], OSStatus) in let l = ready; ready = []; return (l, bad) }
+        if st != noErr { throw AppError("標準方式の圧縮に失敗しました（\(st)）") }
+        for (b, i) in list {
+            if sets == nil, let f = CMSampleBufferGetFormatDescription(b) {
+                func part(_ n: Int) -> Data {
+                    var p: UnsafePointer<UInt8>?, size = 0
+                    CMVideoFormatDescriptionGetH264ParameterSetAtIndex(f, parameterSetIndex: n, parameterSetPointerOut: &p, parameterSetSizeOut: &size, parameterSetCountOut: nil, nalUnitHeaderLengthOut: nil)
+                    return p.map { Data(bytes: $0, count: size) } ?? Data()
+                }
+                sets = (part(0), part(1))
+            }
+            guard let block = CMSampleBufferGetDataBuffer(b) else { continue }
+            var d = Data(count: CMBlockBufferGetDataLength(block)); let n = d.count
+            d.withUnsafeMutableBytes { p in if let a = p.baseAddress { _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: n, destination: a) } }
+            let info = (CMSampleBufferGetSampleAttachmentsArray(b, createIfNecessary: false) as? [[CFString: Any]])?.first
+            let key = !(info?[kCMSampleAttachmentKey_NotSync] as? Bool ?? false)
+            try d.withUnsafeBytes { try out($0, i, i, key) }
+        }
+    }
+}
+
+/// WAVをAACに直す
+private func aac(_ url: URL, kbps: Int) throws -> (packets: [Data], samples: Int, priming: Int) {
+    let file = try AVAudioFile(forReading: url)
+    guard let to = AVAudioFormat(settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: sampleRate, AVNumberOfChannelsKey: 2]),
+          let c = AVAudioConverter(from: file.processingFormat, to: to) else { throw AppError("音声をAACにできません") }
+    let want = kbps * 1000
+    c.bitRate = c.applicableEncodeBitRates?.map(\.intValue).min { abs($0 - want) < abs($1 - want) } ?? want
+    var packets: [Data] = [], failed: Error?
+    while true {
+        let out = AVAudioCompressedBuffer(format: to, packetCapacity: 64, maximumPacketSize: max(1, c.maximumOutputPacketSize))
+        var err: NSError?
+        let r = c.convert(to: out, error: &err) { n, state in
+            guard file.framePosition < file.length, let b = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: n) else { state.pointee = .endOfStream; return nil }
+            do { try file.read(into: b, frameCount: n) } catch { failed = error; state.pointee = .endOfStream; return nil }
+            state.pointee = .haveData
+            return b
+        }
+        if let e = failed ?? err { throw e }
+        if let d = out.packetDescriptions { for i in 0..<Int(out.packetCount) { packets.append(Data(bytes: out.data + Int(d[i].mStartOffset), count: Int(d[i].mDataByteSize))) } }
+        if r == .endOfStream || r == .error || (r == .inputRanDry && file.framePosition >= file.length) { break }
+    }
+    return (packets, Int(file.length), Int(c.primeInfo.leadingFrames))
+}
+
+/// 動画の書き出し。画面を閉じても続ける
+@MainActor @Observable
+final class Filmer {
+    static let shared = Filmer()
+    private(set) var running = false
+    private(set) var paused = false
+    private(set) var stage = ""
+    private(set) var done = 0.0
+    private(set) var speed = 0.0            // 1秒あたりのコマ数
+    private(set) var result: URL?
+    private(set) var project: UUID?
+    var error: String?
+    @ObservationIgnored private var gate = Scribe.Gate()
+    @ObservationIgnored private var behind: Behind?
+
+    static var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("exports") }
+
+    func start(_ editor: Editor) {
+        guard !running else { return }
+        if Scribe.shared.running { error = "耳コピが終わってから書き出してください"; return }
+        let p = editor.project, dir = editor.dir, s = p.video, gate = Scribe.Gate()
+        self.gate = gate; running = true; paused = false; error = nil; result = nil; done = 0; speed = 0; project = p.id
+        if editor.playing { editor.toggle() }
+        if !Behind.available { UIApplication.shared.isIdleTimerDisabled = true }
+        hand(); stage = "音を作っています"
+        Task {
+            var note = "中止しました", ok = false
+            do {
+                let wav = p.tracks.isEmpty ? nil : await editor.export()
+                if wav == nil, let m = editor.message { editor.message = nil; if m != "鳴っているトラックがありません" { throw AppError(m) } }
+                stage = "映像を作っています"
+                let report: @Sendable (Double, Double) -> Void = { v, f in Task { @MainActor in self.move(gate, v, f) } }
+                let url = try await Task.detachedValue { try await film(p, dir, s, wav: wav, gate: gate, report: report) }
+                result = url; ok = true; note = "書き出しが終わりました"
+            } catch is CancellationError {} catch { self.error = error.localizedDescription; note = "失敗しました" }
+            running = false; paused = false; UIApplication.shared.isIdleTimerDisabled = false
+            behind?.finish(ok, note); behind = nil
+        }
+    }
+    func cancel() { gate.stop() }
+    private func hand() { behind = Behind("動画の書き出し") { [weak self] in guard let self, self.running else { return }; self.paused = true; self.gate.hold(true) } }
+    func resume() { guard paused else { return }; paused = false; hand(); gate.hold(false) }
+    private func move(_ g: Scribe.Gate, _ v: Double, _ f: Double) {
+        guard running, g === gate else { return }
+        done = v; speed = f; behind?.update(v, "\(Int(v * 100))%")
+    }
+}
+
+private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, wav: URL?, gate: Scribe.Gate, report: @escaping @Sendable (Double, Double) -> Void) async throws -> URL {
+    let scene = Stage(p), c = s.encoding
+    let sound = try wav.map { try aac($0, kbps: c.audio) }
+    let length = max(scene.length, Double(sound?.samples ?? 0) / sampleRate)
+    guard !scene.rows.isEmpty else { throw AppError("映像のあるトラックがありません") }
+    guard length > 0, length < 3600 else { throw AppError("長さが0か、1時間を超えています") }
+    let frames = max(1, Int((length * Double(s.fps)).rounded(.up)))
+    let reel = Reel(limitMB: max(200, min(800, MediaIO.freeMemory / 3)), fps: s.fps)
+    reel.alive = { gate.pass() }
+    await reel.open(p.media, in: dir)
+    try FileManager.default.createDirectory(at: Filmer.folder, withIntermediateDirectories: true)
+    let safe = p.name.replacingOccurrences(of: "/", with: "-"), part = Filmer.folder.appendingPathComponent("書き出し中.mp4")
+    let stats = FileManager.default.temporaryDirectory.appendingPathComponent("stats-\(UUID().uuidString)")
+    defer {
+        try? FileManager.default.removeItem(at: part)
+        for e in ["", ".mbtree", ".temp", ".mbtree.temp"] { try? FileManager.default.removeItem(atPath: stats.path + e) }
+    }
+    let passes = c.x264 && c.mode == .twoPass ? [1, 2] : [0]
+    let canvas = Picture(s.width, s.height), cw = Double(s.width), ch = Double(s.height), began = Date()
+    var made = 0
+    for pass in passes {
+        let press: Squeezer = c.x264 ? try X264(s, frames: frames, pass: pass, stats: stats.path) : try Quick(s)
+        let mp4 = pass == 1 ? nil : try Mp4(part, w: s.width, h: s.height, fps: s.fps)
+        var heard = 0
+        func take(_ d: UnsafeRawBufferPointer, _ pts: Int, _ dts: Int, _ key: Bool) throws {
+            guard let mp4 else { return }
+            while let sound, heard < sound.packets.count, heard * Mp4.frame * s.fps < pts * Mp4.rate { try mp4.addSound(sound.packets[heard]); heard += 1 }
+            try mp4.addVideo(d, pts: pts, dts: dts, key: key)
+        }
+        for f in 0..<frames {
+            if !gate.pass() { throw CancellationError() }
+            try autoreleasepool {
+                let layers = scene.layers((Double(f) + 0.5) / Double(s.fps))
+                canvas.fill(s)
+                canvas.draw(layers) { reel.frame($0, cw, ch, wait: true) }
+                if let e = reel.error { throw e }
+                try press.add(canvas, f, take)
+            }
+            made += 1
+            if made % 5 == 0 { report(Double(made) / Double(frames * passes.count), Double(made) / max(0.1, Date().timeIntervalSince(began))) }
+        }
+        try press.finish(take)
+        if !gate.pass() { throw CancellationError() }
+        if let mp4 {
+            guard let (a, b) = press.sets, a.count > 4 else { throw AppError("映像の情報を取り出せませんでした") }
+            mp4.sps = a; mp4.pps = b
+            if let sound { while heard < sound.packets.count { try mp4.addSound(sound.packets[heard]); heard += 1 }; mp4.priming = sound.priming; mp4.bitrate = c.audio * 1000 }
+            try mp4.close(samples: sound?.samples ?? 0)
+        }
+    }
+    let to = Filmer.folder.appendingPathComponent((safe.isEmpty ? "video" : safe) + ".mp4")
+    try? FileManager.default.removeItem(at: to)
+    try FileManager.default.moveItem(at: part, to: to)
+    return to
+}

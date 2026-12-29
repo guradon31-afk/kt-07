@@ -17,3 +17,5 @@ build/
 *.cer
 App/Info.plist
 *.p8
+out264/
+build264/

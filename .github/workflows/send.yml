@@ -44,6 +44,7 @@ jobs:
           sudo xcode-select -s "$X"
           xcodebuild -version && xcodebuild -showsdks | grep -i iphoneos
       - run: swift test -c release -Xswiftc -enable-testing
+      - run: bash Encode/build.sh
       - run: brew install xcodegen && xcodegen generate
       - name: archive
         run: |

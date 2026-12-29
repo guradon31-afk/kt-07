@@ -1,0 +1,137 @@
+import XCTest
+@testable import Core
+import Net
+
+final class StageTests: XCTestCase {
+    private func sample() -> Project {
+        var p = Project(name: "a"); p.tempo = [TempoEvent(beat: 0, bpm: 120)]
+        let m = Media(name: "v", file: "v.mp4", duration: 60, hasVideo: true); p.media = [m]
+        let c = Clip(name: "c", media: m.id, start: 10, vowel: 10.1, end: 10.5); p.clips = [c]
+        var t = Track(name: "t", clip: c.id)
+        t.notes = [Note(beat: 0, length: 1, pitch: 60), Note(beat: 0, length: 0.5, pitch: 64), Note(beat: 2, length: 1, pitch: 62), Note(beat: 4, length: 3, pitch: 62)]
+        p.tracks = [t]; return p
+    }
+
+    func testCues() {
+        var p = sample()
+        var c = p.cues(p.tracks[0])
+        XCTAssertEqual(c.map(\.start), [0, 1, 2]); XCTAssertEqual(c.map(\.end), [1, 2, .infinity]); XCTAssertEqual(c.map(\.index), [0, 1, 2])
+        XCTAssertEqual(c[0].source(0.2), 10.2, accuracy: 1e-9); XCTAssertEqual(c[0].source(0.9), 10.499, accuracy: 1e-9)   // 素材の終わりで止まる
+        XCTAssertEqual(c[2].source(9), 10.499, accuracy: 1e-9)
+        p.tracks[0].video.gap = .hide; c = p.cues(p.tracks[0]); XCTAssertEqual(c.map(\.end), [0.5, 1.5, 3.5])
+        p.tracks[0].video.gap = .flow; c = p.cues(p.tracks[0]); XCTAssertEqual(c[1].source(1.9), 10.9, accuracy: 1e-9)
+        p.tracks[0].mode = .speed; p.tracks[0].video.gap = .hold; p.clips[0].root = 48; XCTAssertEqual(p.cues(p.tracks[0])[0].source(0.1), 10.2, accuracy: 0.1)
+        // 加工した素材は、元の動画の範囲に読み替える
+        let made = Media(name: "m", file: "made-1.wav", duration: 1, hasVideo: false, made: true); p.media.append(made); p.tracks[0].mode = .tune
+        p.clips[0].raw = RawClip(media: p.clips[0].media, start: 10, vowel: 10.1, end: 10.5, root: 60); p.clips[0].media = made.id; p.clips[0].start = 0; p.clips[0].end = 1
+        XCTAssertEqual(p.cues(p.tracks[0])[0].source(0.4), 10.2, accuracy: 1e-9)
+        p.media[0].hasVideo = false; XCTAssertTrue(p.cues(p.tracks[0]).isEmpty)
+        // 映像の設定を変えても音は作り直さない
+        var t = p.tracks[0]; t.video.x = 0.5; XCTAssertTrue(t.sameSound(p.tracks[0]))
+    }
+    func testItemCues() {
+        var p = sample(); let id = p.media[0].id
+        var i = Item(beat: 2, length: 4, takes: [Take(media: id)]); i.take.offset = 5; i.take.rate = 2
+        var t = Track(name: "i", mode: .items); t.items = [i]; p.tracks = [t]
+        XCTAssertEqual(p.cues(t)[0].source(1.5), 6, accuracy: 1e-9)
+        t.items[0].take.reverse = true; XCTAssertEqual(p.cues(t)[0].source(1.5), 54, accuracy: 1e-9)
+        t.items[0].take = Take(clip: p.clips[0].id); t.items[0].loop = true
+        XCTAssertEqual(p.cues(t)[0].source(1.7), 10.2, accuracy: 1e-9)
+    }
+    func testEase() {
+        for k in EaseKind.allCases { for s in EaseSide.allCases {
+            let e = Ease(kind: k, side: s)
+            XCTAssertEqual(e.at(0), 0); XCTAssertEqual(e.at(1), 1); XCTAssertEqual(e.at(0.9999), 1, accuracy: 0.05); XCTAssertEqual(e.at(0.0001), 0, accuracy: 0.05)
+        } }
+        XCTAssertGreaterThan(Ease(kind: .expo, side: .out).at(0.2), 0.7); XCTAssertGreaterThan(Ease(kind: .back, side: .out).at(0.7), 1)
+        XCTAssertEqual(Ease(kind: .curve, x1: 1 / 3, y1: 1 / 3, x2: 2 / 3, y2: 2 / 3).at(0.37), 0.37, accuracy: 1e-6)
+    }
+    func testLayersAndTile() {
+        var p = sample(); p.tracks[0].video.motion = Motion(on: true, seconds: 0.2, scale: 2, x: -1, opacity: 0.5, ease: Ease(kind: .linear))
+        var s = Stage(p); XCTAssertEqual(s.length, 3.5)
+        var l = s.layers(1.1)[0]; XCTAssertTrue(l.flipX); XCTAssertEqual(l.scale, 1.5, accuracy: 1e-9); XCTAssertEqual(l.dx, -0.5, accuracy: 1e-9); XCTAssertEqual(l.opacity, 0.75, accuracy: 1e-9)
+        l = s.layers(0.4)[0]; XCTAssertFalse(l.flipX); XCTAssertEqual(l.scale, 1)
+        p.tracks[0].mute = true; s = Stage(p); XCTAssertTrue(s.rows.isEmpty)
+        p.tracks[0].video.evenMuted = true; XCTAssertEqual(Stage(p).rows.count, 1)
+        for (n, cols, rows) in [(1, 1, 1), (4, 2, 2), (9, 3, 3), (5, 2, 3)] as [(Int, Int, Int)] {
+            p.tracks = (0..<n).map { _ in var t = p.tracks[0]; t.id = UUID(); return t }; p.tile(p.tracks.map(\.id))
+            let area = p.tracks.reduce(0) { $0 + $1.video.w * $1.video.h }; XCTAssertEqual(area, 1, accuracy: 1e-9)
+            XCTAssertEqual(p.tracks[0].video.w, 1 / Double(cols), accuracy: 0.17); XCTAssertEqual(p.tracks[0].video.h, 1 / Double(rows), accuracy: 0.17)
+        }
+    }
+
+    private func gradient(_ w: Int, _ h: Int) -> Picture {
+        let p = Picture(w, h)
+        for y in 0..<h { for x in 0..<w { p.bytes[y * w + x] = UInt8(20 + x * 200 / w) } }
+        for y in 0..<(h / 2) { for x in 0..<(w / 2) { p.bytes[w * h + y * w / 2 + x] = UInt8(40 + y * 100 / (h / 2)); p.bytes[w * h * 5 / 4 + y * w / 2 + x] = 200 } }
+        return p
+    }
+    private func layer(_ v: TrackVideo) -> Layer { Layer(track: UUID(), media: UUID(), time: 0, video: v) }
+
+    func testDraw() {
+        let src = gradient(320, 180), out = Picture(320, 180)
+        func go(_ l: Layer, threads: Int = 1) { out.fill(VideoSettings()); out.draw([l], threads: threads) { _ in (src, 320, 180) } }
+        out.fill(VideoSettings()); XCTAssertEqual([Int(out.bytes[0]), Int(out.bytes[320 * 180]), Int(out.bytes[320 * 225])], [16, 128, 128])
+        go(layer(TrackVideo())); XCTAssertEqual(memcmp(out.bytes, src.bytes, src.size), 0)       // 等倍はそのまま
+        var l = layer(TrackVideo()); l.flipX = true; go(l, threads: 4)
+        for (x, y) in [(0, 0), (100, 50), (319, 179)] { XCTAssertEqual(out.bytes[y * 320 + x], src.bytes[y * 320 + 319 - x]) }
+        l.flipX = false; l.flipY = true; go(l); XCTAssertEqual(out.bytes[320 * 180], src.bytes[320 * 180 + 89 * 160])
+        // 縮めて右下に置く。枠の外は背景のまま
+        l = layer(TrackVideo(x: 0.5, y: 0.5, w: 0.5, h: 0.5)); go(l)
+        XCTAssertEqual(out.bytes[89 * 320 + 200], 16); XCTAssertEqual(out.bytes[90 * 320 + 159], 16); XCTAssertEqual(Int(out.bytes[90 * 320 + 160]), 20, accuracy: 1); XCTAssertEqual(Int(out.bytes[179 * 320 + 319]), 219, accuracy: 1)
+        // 縦長の枠：いっぱいに広げると左右が切れ、収めると上下に余白
+        l = layer(TrackVideo(x: 0, y: 0, w: 0.25, h: 1)); go(l); XCTAssertEqual(Int(out.bytes[5 * 320 + 40]), 120, accuracy: 2); XCTAssertEqual(out.bytes[5 * 320 + 81], 16)
+        l.video.fill = false; go(l); XCTAssertEqual(out.bytes[5 * 320 + 40], 16); XCTAssertEqual(Int(out.bytes[90 * 320 + 40]), 120, accuracy: 2)
+        // 90度回転、不透明度、枠での切り取り、複数CPUでも同じ
+        l = layer(TrackVideo()); l.turn = 90; go(l); XCTAssertEqual(out.bytes[90 * 320 + 60], 16); XCTAssertEqual(Int(out.bytes[90 * 320 + 160]), 120, accuracy: 2); XCTAssertGreaterThan(out.bytes[170 * 320 + 160], out.bytes[10 * 320 + 160])
+        l = layer(TrackVideo()); l.opacity = 0.5; go(l); XCTAssertEqual(Int(out.bytes[160]), (120 + 16) / 2, accuracy: 2)
+        l = layer(TrackVideo(x: 0.25, y: 0.25, w: 0.5, h: 0.5, clip: true)); l.scale = 3; l.turn = 17; go(l); XCTAssertEqual(out.bytes[90 * 320 + 79], 16); XCTAssertNotEqual(out.bytes[90 * 320 + 80], 16)
+        l.video.clip = false; go(l); let one = Data(bytes: out.bytes, count: out.size); go(l, threads: 5); XCTAssertEqual(one, Data(bytes: out.bytes, count: out.size))
+    }
+    /// どんな位置・角度・大きさでも、範囲外を読み書きしない
+    func testDrawFuzz() {
+        var g = SystemRandomNumberGenerator(); let src = gradient(34, 18), pad = 4096
+        for _ in 0..<4000 {
+            let w = 64, h = 36, raw = UnsafeMutablePointer<UInt8>.allocate(capacity: w * h * 3 / 2 + pad * 2); defer { raw.deallocate() }
+            raw.initialize(repeating: 77, count: w * h * 3 / 2 + pad * 2)
+            let b = raw + pad, d = kp_image(y: b, u: b + w * h, v: b + w * h * 5 / 4, w: Int32(w), h: Int32(h))
+            func r(_ a: Double, _ b: Double) -> Double { .random(in: a...b, using: &g) }
+            var l = layer(TrackVideo(x: r(-1, 1), y: r(-1, 1), w: r(0.01, 2), h: r(0.01, 2), fill: .random(), zoom: r(0.1, 4), panX: r(-1, 1), panY: r(-1, 1)))
+            l.scale = r(0.01, 5); l.turn = [0, 90, r(-360, 360)].randomElement()!; l.dx = r(-2, 2); l.flipX = .random(); l.flipY = .random()
+            guard let k = l.place(34, 18, 64, 36) else { continue }
+            kp_draw(d, src.image, k.m, k.box, [r(-9, 30), r(-9, 30), r(20, 90), r(20, 90)], r(0, 1), 0, 1)
+            for i in 0..<pad { if raw[i] != 77 || raw[pad + w * h * 3 / 2 + i] != 77 { XCTFail("範囲外"); return } }
+        }
+    }
+    func testImport() {
+        let w = 64, h = 48; var y = [UInt8](repeating: 0, count: 80 * h), uv = [UInt8](repeating: 0, count: 80 * h / 2)
+        for j in 0..<h { for i in 0..<w { y[j * 80 + i] = UInt8(i * 2 + j) } }
+        for j in 0..<(h / 2) { for i in 0..<(w / 2) { uv[j * 80 + i * 2] = UInt8(i * 3); uv[j * 80 + i * 2 + 1] = UInt8(j * 5) } }
+        for turn in 0..<4 { for k in 0..<3 {
+            var a: Int32 = 0, b: Int32 = 0; kp_size(64, 48, Int32(k), Int32(turn), &a, &b); let p = Picture(Int(a), Int(b)); XCTAssertEqual(p.w * p.h, (64 >> k) * (48 >> k))
+            kp_import(y, 80, uv, 80, 64, 48, Int32(k), Int32(turn), p.image)
+            let n = 1 << k, corner = Double(n - 1) * 1.5            // 左上の角の平均
+            let at = [0, p.w - 1, p.w * p.h - 1, p.w * (p.h - 1)][turn]
+            XCTAssertEqual(Double(p.bytes[at]), corner, accuracy: 0.51)
+        } }
+        let p = Picture(64, 48); kp_import(y, 80, uv, 80, 64, 48, 0, 0, p.image)
+        var y2 = [UInt8](repeating: 0, count: 80 * h), uv2 = [UInt8](repeating: 0, count: 80 * h / 2); kp_nv12(p.image, &y2, 80, &uv2, 80)
+        XCTAssertEqual(y2, y); XCTAssertEqual(uv2, uv)
+        var s = VideoSettings(); s.red = 1; p.fill(s); var o = [UInt8](repeating: 0, count: 64 * 48 * 4); kp_rgba(p.image, &o, 256)
+        XCTAssertEqual(Int(o[0]), 255, accuracy: 3); XCTAssertEqual(Int(o[1]), 0, accuracy: 3); XCTAssertEqual(Int(o[2]), 0, accuracy: 3)
+    }
+    func testDrawSpeed() {
+        let a = gradient(1920, 1080), o = Picture(1920, 1080); var l = layer(TrackVideo()); l.scale = 1.1; l.turn = 3
+        let t = Date(); for _ in 0..<10 { o.draw([l], threads: 1) { _ in (a, 1920, 1080) } }
+        print("PERF 1080pを1枚重ねる: \(Date().timeIntervalSince(t) * 100)ms（1CPU）")
+    }
+    func testOldProjectGetsVideo() throws {
+        let p = sample(); var d = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]
+        d["video"] = ["width": 1280, "encoding": ["crf": 18]] as [String: Any]
+        var t = d["tracks"] as! [[String: Any]]; t[0]["video"] = ["x": 0.5, "motion": ["on": true]] as [String: Any]; d["tracks"] = t
+        var q = try decodeProject(JSONSerialization.data(withJSONObject: d))
+        XCTAssertEqual(q.video.width, 1280); XCTAssertEqual(q.video.height, 1080); XCTAssertEqual(q.video.encoding.crf, 18); XCTAssertEqual(q.video.encoding.preset, "medium")
+        XCTAssertEqual(q.tracks[0].video.x, 0.5); XCTAssertTrue(q.tracks[0].video.motion.on); XCTAssertEqual(q.tracks[0].video.motion.ease.kind, .expo)
+        d["video"] = nil; t[0]["video"] = nil; d["tracks"] = t; q = try decodeProject(JSONSerialization.data(withJSONObject: d)); XCTAssertEqual(q, p)
+    }
+}

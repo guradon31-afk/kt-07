@@ -1,7 +1,11 @@
 import SwiftUI
 
 @main struct KiteApp: App {
-    var body: some Scene { WindowGroup { ProjectList().preferredColorScheme(.dark) } }
+    @Environment(\.scenePhase) private var phase
+    var body: some Scene {
+        WindowGroup { ProjectList().preferredColorScheme(.dark) }
+            .onChange(of: phase) { _, p in Front.active = p != .background }
+    }
 }
 
 struct ProjectList: View {
@@ -76,7 +80,7 @@ struct EditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             Picker("画面", selection: $tab) {
-                Text("素材").tag(0); Text("トラック").tag(1); Text("配置").tag(4); Text("ロール").tag(2); Text("ミキサー").tag(3)
+                Text("素材").tag(0); Text("トラック").tag(1); Text("配置").tag(4); Text("ロール").tag(2); Text("ミキサー").tag(3); Text("映像").tag(5)
             }
             .pickerStyle(.segmented).padding(8)
             Group {
@@ -85,6 +89,7 @@ struct EditorView: View {
                 case 1: TracksView(editor: editor, openRoll: { tab = 2 }, openArrange: { tab = 4 })
                 case 2: RollView(editor: editor)
                 case 4: ArrangeView(editor: editor)
+                case 5: VideoView(editor: editor)
                 default: MixerView(editor: editor)
                 }
             }

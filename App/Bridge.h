@@ -1,3 +1,5 @@
 #include "../Stretch/include/ks.h"
 #include "../Net/include/kn.h"
 #include "../Net/include/kb.h"
+#include "../Net/include/kp.h"
+#include "../Encode/kx.h"

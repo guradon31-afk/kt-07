@@ -1,0 +1,121 @@
+#include "include/kp.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <vector>
+
+void kp_fill(kp_image d, uint8_t y, uint8_t u, uint8_t v) {
+    size_t n = size_t(d.w) * d.h; memset(d.y, y, n); memset(d.u, u, n / 4); memset(d.v, v, n / 4);
+}
+void kp_size(int w, int h, int k, int turn, int *dw, int *dh) {
+    int a = std::max(2, (w >> k) & ~1), b = std::max(2, (h >> k) & ~1);
+    if (turn & 1) std::swap(a, b);
+    *dw = a; *dh = b;
+}
+
+namespace {
+/// 2^k四方の平均で縮める。step は隣の画素までの間隔（色が交互に並ぶときは2）
+void shrink(const uint8_t *s, int ss, int step, int k, int w, int h, uint8_t *o, int turn) {
+    const int n = 1 << k, half = (1 << (2 * k)) >> 1; std::vector<uint32_t> sum(size_t(w), 0);
+    auto put = [&](int x, int y, uint8_t v) {
+        switch (turn & 3) {
+        case 0: o[size_t(y) * w + x] = v; break;
+        case 1: o[size_t(x) * h + (h - 1 - y)] = v; break;
+        case 2: o[size_t(h - 1 - y) * w + (w - 1 - x)] = v; break;
+        default: o[size_t(w - 1 - x) * h + y] = v;
+        }
+    };
+    for (int y = 0; y < h; y++) {
+        if (k == 0) {
+            const uint8_t *r = s + size_t(y) * ss;
+            if ((turn & 3) == 0 && step == 1) memcpy(o + size_t(y) * w, r, size_t(w)); else for (int x = 0; x < w; x++) put(x, y, r[size_t(x) * step]);
+            continue;
+        }
+        std::fill(sum.begin(), sum.end(), 0);
+        for (int j = 0; j < n; j++) { const uint8_t *r = s + (size_t(y) * n + j) * ss;
+            if (k == 1) for (int x = 0; x < w; x++) sum[x] += r[size_t(2 * x) * step] + r[size_t(2 * x + 1) * step];
+            else for (int x = 0; x < w; x++) { uint32_t t = 0; for (int i = 0; i < n; i++) t += r[(size_t(x) * n + i) * step]; sum[x] += t; } }
+        for (int x = 0; x < w; x++) put(x, y, uint8_t((sum[x] + half) >> (2 * k)));
+    }
+}
+
+/// 1面を描く。点は画素の中心、値は周りの4画素から混ぜる
+void plane(uint8_t *d, int dw, int dh, const uint8_t *s, int sw, int sh, const double *m, const double *b, const double *clip, double alpha, int from, int to) {
+    const double gx = std::max(1e-9, std::hypot(m[0], m[1])), gy = std::max(1e-9, std::hypot(m[3], m[4]));     // 画面1画素あたりの移動量
+    int x0 = std::max(0, int(std::floor(clip[0]))), x1 = std::min(dw, int(std::ceil(clip[2])));
+    from = std::max(from, int(std::floor(clip[1]))); to = std::min(to, int(std::ceil(clip[3])));
+    const int A = int(std::lround(alpha * 256));
+    // 端の余白を e 画素分とったとき、その行で描く範囲
+    auto span = [&](double u0, double v0, double e, int &a, int &z) {
+        double lo = x0, hi = x1;
+        auto cut = [&](double p, double q, double l, double h) {     // l <= p + q·x <= h
+            if (std::fabs(q) < 1e-12) { if (p < l || p > h) hi = lo - 1; return; }
+            double i = (l - p) / q, j = (h - p) / q; if (i > j) std::swap(i, j); lo = std::max(lo, i); hi = std::min(hi, j + 1); };
+        cut(u0, m[0], b[0] - e * gx, b[2] + e * gx); cut(v0, m[3], b[1] - e * gy, b[3] + e * gy);
+        if (hi <= lo) { a = z = x0; return; }
+        a = std::max(x0, std::min(x1, int(std::ceil(lo - 1e-9)))); z = std::max(a, std::min(x1, int(std::floor(hi + 1e-9))));
+    };
+    const int fx = int(std::lround(m[0] * 65536)), fy = int(std::lround(m[3] * 65536)), mx = (sw - 1) << 8, my = (sh - 1) << 8;
+    auto pick = [&](int64_t u, int64_t v) -> int {
+        int a = int(std::min<int64_t>(std::max<int64_t>(u >> 8, 0), mx)), c = int(std::min<int64_t>(std::max<int64_t>(v >> 8, 0), my));
+        int i = a >> 8, j = c >> 8, p = a & 255, q = c & 255; const uint8_t *r = s + size_t(j) * sw + i;
+        int right = i + 1 < sw, down = j + 1 < sh ? sw : 0;
+        int t = r[0] * (256 - p) + r[right] * p, w = r[down] * (256 - p) + r[down + right] * p;
+        return (t * (256 - q) + w * q + 32768) >> 16;
+    };
+    for (int y = from; y < to; y++) {
+        const double u0 = m[0] * 0.5 + m[1] * (y + 0.5) + m[2], v0 = m[3] * 0.5 + m[4] * (y + 0.5) + m[5];     // x=0の画素の中心
+        int a, z, i0, i1; span(u0, v0, 0.5, a, z); if (a >= z) continue;
+        span(u0, v0, -0.5, i0, i1); i0 = std::max(a, std::min(i0, z)); i1 = std::max(i0, std::min(i1, z));
+        // 内側は速い式で描く。境目の1画素だけ、にじませて段差をなくす
+        while (i0 < i1 && (u0 + m[0] * i0 < b[0] + 0.499 * gx || u0 + m[0] * i0 > b[2] - 0.499 * gx || v0 + m[3] * i0 < b[1] + 0.499 * gy || v0 + m[3] * i0 > b[3] - 0.499 * gy)) i0++;
+        while (i1 > i0 && (u0 + m[0] * (i1 - 1) < b[0] + 0.499 * gx || u0 + m[0] * (i1 - 1) > b[2] - 0.499 * gx || v0 + m[3] * (i1 - 1) < b[1] + 0.499 * gy || v0 + m[3] * (i1 - 1) > b[3] - 0.499 * gy)) i1--;
+        uint8_t *o = d + size_t(y) * dw;
+        auto edge = [&](int x) {
+            double u = u0 + m[0] * x, v = v0 + m[3] * x;
+            double cu = std::min(1.0, std::min(u - b[0], b[2] - u) / gx + 0.5), cv = std::min(1.0, std::min(v - b[1], b[3] - v) / gy + 0.5);
+            if (cu <= 0 || cv <= 0) return;
+            int w = int(std::lround(cu * cv * A)); o[x] = uint8_t((o[x] * (256 - w) + pick(int64_t((u - 0.5) * 65536), int64_t((v - 0.5) * 65536)) * w + 128) >> 8);
+        };
+        for (int x = a; x < i0; x++) edge(x);
+        int64_t u = std::llround((u0 + m[0] * i0 - 0.5) * 65536), v = std::llround((v0 + m[3] * i0 - 0.5) * 65536);
+        if (A >= 256) {
+            if (fx == 65536 && fy == 0 && !(u & 65535) && !(v & 65535) && u >= 0 && (u >> 16) + (i1 - i0) <= sw && v >= 0 && (v >> 16) < sh) memcpy(o + i0, s + size_t(v >> 16) * sw + (u >> 16), size_t(i1 - i0));
+            else for (int x = i0; x < i1; x++, u += fx, v += fy) o[x] = uint8_t(pick(u, v));
+        } else for (int x = i0; x < i1; x++, u += fx, v += fy) o[x] = uint8_t((o[x] * (256 - A) + pick(u, v) * A + 128) >> 8);
+        for (int x = i1; x < z; x++) edge(x);
+    }
+}
+}
+
+void kp_import(const uint8_t *y, int ys, const uint8_t *uv, int uvs, int w, int h, int k, int turn, kp_image d) {
+    int a = std::max(2, (w >> k) & ~1), b = std::max(2, (h >> k) & ~1);
+    while (k > 0 && ((a << k) > w || (b << k) > h)) k--;        // とても小さい映像
+    shrink(y, ys, 1, k, a, b, d.y, turn); shrink(uv, uvs, 2, k, a / 2, b / 2, d.u, turn); shrink(uv + 1, uvs, 2, k, a / 2, b / 2, d.v, turn);
+}
+
+void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const double *clip, double opacity, int index, int count) {
+    if (opacity <= 0) return;
+    int a = d.h / 2 * index / count, b = d.h / 2 * (index + 1) / count;
+    opacity = std::min(1.0, opacity);
+    plane(d.y, d.w, d.h, s.y, s.w, s.h, m, box, clip, opacity, a * 2, b * 2);
+    // 色の面は座標がどれも半分になる
+    double n[6] = {m[0], m[1], m[2] / 2, m[3], m[4], m[5] / 2}, bx[4], cl[4]; for (int i = 0; i < 4; i++) { bx[i] = box[i] / 2; cl[i] = clip[i] / 2; }
+    plane(d.u, d.w / 2, d.h / 2, s.u, s.w / 2, s.h / 2, n, bx, cl, opacity, a, b);
+    plane(d.v, d.w / 2, d.h / 2, s.v, s.w / 2, s.h / 2, n, bx, cl, opacity, a, b);
+}
+
+void kp_rgba(kp_image s, uint8_t *out, int stride) {
+    auto c = [](int v) { return uint8_t(v < 0 ? 0 : v > (255 << 16) + 65535 ? 255 : v >> 16); };
+    for (int y = 0; y < s.h; y++) {
+        const uint8_t *l = s.y + size_t(y) * s.w, *u = s.u + size_t(y / 2) * (s.w / 2), *v = s.v + size_t(y / 2) * (s.w / 2); uint8_t *o = out + size_t(y) * stride;
+        for (int x = 0; x < s.w; x++, o += 4) {
+            int a = (l[x] - 16) * 76309 + 32768, p = u[x / 2] - 128, q = v[x / 2] - 128;
+            o[0] = c(a + 117489 * q); o[1] = c(a - 13975 * p - 34925 * q); o[2] = c(a + 138438 * p); o[3] = 255;
+        }
+    }
+}
+void kp_nv12(kp_image s, uint8_t *y, int ys, uint8_t *uv, int uvs) {
+    for (int i = 0; i < s.h; i++) memcpy(y + size_t(i) * ys, s.y + size_t(i) * s.w, size_t(s.w));
+    for (int i = 0; i < s.h / 2; i++) { const uint8_t *u = s.u + size_t(i) * (s.w / 2), *v = s.v + size_t(i) * (s.w / 2); uint8_t *o = uv + size_t(i) * uvs; for (int x = 0; x < s.w / 2; x++) { o[2 * x] = u[x]; o[2 * x + 1] = v[x]; } }
+}

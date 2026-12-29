@@ -1,0 +1,337 @@
+import Foundation
+
+// MARK: 動きの緩急
+
+enum EaseKind: String, Codable, CaseIterable, Identifiable {
+    case linear, sine, quad, cubic, quart, quint, expo, circ, back, elastic, bounce, curve
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .linear: return "一定"
+        case .sine: return "Sine（弱い）"
+        case .quad: return "Quad"
+        case .cubic: return "Cubic"
+        case .quart: return "Quart"
+        case .quint: return "Quint"
+        case .expo: return "Expo（強い）"
+        case .circ: return "Circ"
+        case .back: return "Back（行き過ぎて戻る）"
+        case .elastic: return "Elastic（びよーん）"
+        case .bounce: return "Bounce（跳ねる）"
+        case .curve: return "自分で描く"
+        }
+    }
+}
+enum EaseSide: String, Codable, CaseIterable, Identifiable {
+    case out, `in`, both
+    var id: String { rawValue }
+    var label: String { switch self { case .out: return "減速"; case .in: return "加速"; case .both: return "加速→減速" } }
+}
+struct Ease: Codable, Equatable {
+    var kind = EaseKind.expo, side = EaseSide.out
+    var x1 = 0.2, y1 = 0.9, x2 = 0.3, y2 = 1.0
+
+    /// 進み具合 0〜1 を、動きの割合に直す
+    func at(_ t: Double) -> Double {
+        let t = max(0, min(1, t))
+        if t == 0 || t == 1 || kind == .linear { return t }
+        if kind == .curve { return bezier(t) }
+        switch side {
+        case .in: return rise(t)
+        case .out: return 1 - rise(1 - t)
+        case .both: return t < 0.5 ? rise(2 * t) / 2 : 1 - rise(2 - 2 * t) / 2
+        }
+    }
+    private func rise(_ t: Double) -> Double {
+        switch kind {
+        case .sine: return 1 - cos(t * .pi / 2)
+        case .quad: return t * t
+        case .cubic: return t * t * t
+        case .quart: return pow(t, 4)
+        case .quint: return pow(t, 5)
+        case .expo: return t <= 0 ? 0 : pow(2, 10 * t - 10)
+        case .circ: return 1 - sqrt(max(0, 1 - t * t))
+        case .back: return 2.70158 * t * t * t - 1.70158 * t * t
+        case .elastic: return t <= 0 || t >= 1 ? t : -pow(2, 10 * t - 10) * sin((t * 10 - 10.75) * 2 * .pi / 3)
+        case .bounce: return 1 - Ease.drop(1 - t)
+        default: return t
+        }
+    }
+    private static func drop(_ t: Double) -> Double {
+        let n = 7.5625, d = 2.75
+        if t < 1 / d { return n * t * t }
+        if t < 2 / d { let u = t - 1.5 / d; return n * u * u + 0.75 }
+        if t < 2.5 / d { let u = t - 2.25 / d; return n * u * u + 0.9375 }
+        let u = t - 2.625 / d; return n * u * u + 0.984375
+    }
+    private func bezier(_ x: Double) -> Double {
+        func b(_ a: Double, _ c: Double, _ s: Double) -> Double { let r = 1 - s; return 3 * r * r * s * a + 3 * r * s * s * c + s * s * s }
+        let a = max(0, min(1, x1)), c = max(0, min(1, x2)); var lo = 0.0, hi = 1.0
+        for _ in 0..<40 { let m = (lo + hi) / 2; if b(a, c, m) < x { lo = m } else { hi = m } }
+        return b(y1, y2, (lo + hi) / 2)
+    }
+}
+
+/// 音が鳴った瞬間の状態。ここから本来の位置へ戻る
+struct Motion: Codable, Equatable {
+    var on = false
+    var seconds = 0.25
+    var scale = 1.2
+    var x = 0.0, y = 0.0            // 枠の大きさに対する割合
+    var turn = 0.0                  // 度
+    var opacity = 1.0
+    var ease = Ease()
+    static let presets: [(String, Motion)] = [
+        ("拡大から戻る", Motion(on: true)),
+        ("小さい状態から弾む", Motion(on: true, seconds: 0.35, scale: 0.6, ease: Ease(kind: .back))),
+        ("下から跳ねる", Motion(on: true, seconds: 0.4, scale: 1, y: 0.25, ease: Ease(kind: .bounce))),
+        ("横から滑り込む", Motion(on: true, seconds: 0.25, scale: 1, x: -1)),
+        ("回りながら", Motion(on: true, seconds: 0.35, scale: 0.8, turn: -30)),
+        ("ふわっと出す", Motion(on: true, seconds: 0.2, scale: 1, opacity: 0, ease: Ease(kind: .sine))),
+    ]
+}
+
+// MARK: 映像の設定
+
+enum Flip: String, Codable, CaseIterable, Identifiable {
+    case none, sideways, upright, four
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .none: return "反転しない"
+        case .sideways: return "左右を交互に"
+        case .upright: return "上下を交互に"
+        case .four: return "4方向を順に"
+        }
+    }
+    func at(_ i: Int) -> (x: Bool, y: Bool) {
+        switch self {
+        case .none: return (false, false)
+        case .sideways: return (i % 2 == 1, false)
+        case .upright: return (false, i % 2 == 1)
+        case .four: return [(false, false), (true, false), (true, true), (false, true)][i % 4]
+        }
+    }
+}
+enum Gap: String, Codable, CaseIterable, Identifiable {
+    case hold, hide, flow
+    var id: String { rawValue }
+    var label: String { switch self { case .hold: return "最後のコマで止める"; case .hide: return "消す"; case .flow: return "続きを流す" } }
+}
+/// トラックごとの映像。位置と大きさは画面に対する割合
+struct TrackVideo: Codable, Equatable {
+    var on = true
+    var evenMuted = false
+    var x = 0.0, y = 0.0, w = 1.0, h = 1.0      // 枠（左上から）
+    var fill = true                             // 枠いっぱいに広げる（はみ出しは切る）
+    var zoom = 1.0, panX = 0.0, panY = 0.0      // 枠の中での寄りと位置
+    var clip = false                            // 動いたとき枠の外へ出さない
+    var opacity = 1.0
+    var order = 0                               // 大きいほど手前
+    var flip = Flip.sideways
+    var gap = Gap.hold
+    var shift = 0.0                             // 映像だけのずれ（秒）
+    var motion = Motion()
+}
+struct Encoding: Codable, Equatable {
+    enum Mode: String, Codable, CaseIterable, Identifiable {
+        case quality, bitrate, twoPass
+        var id: String { rawValue }
+        var label: String { switch self { case .quality: return "品質指定（CRF）"; case .bitrate: return "ビットレート（1pass）"; case .twoPass: return "ビットレート（2pass）" } }
+    }
+    var x264 = true
+    var mode = Mode.quality
+    var crf = 20.0
+    var bitrate = 8000              // kbps
+    var preset = "medium", tune = "なし", profile = "high"
+    var keyint = 300, bframes = 3, ref = 0      // refは0でプリセットに従う
+    var extra = ""
+    var audio = 256                 // kbps
+    static let presets = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"]
+    static let tunes = ["なし", "film", "animation", "grain", "stillimage", "fastdecode"]
+    static let profiles = ["baseline", "main", "high"]
+}
+struct VideoSettings: Codable, Equatable {
+    var width = 1920, height = 1080, fps = 30
+    var red = 0.0, green = 0.0, blue = 0.0
+    var encoding = Encoding()
+}
+
+// MARK: 音符から映像の出番を作る
+
+struct Cue: Equatable {
+    var start: Double, end: Double      // 映っている間（秒）
+    var note: Double                    // 音が終わる時刻。holdではここで止まる
+    var index: Int
+    var media: UUID
+    var from: Double                    // 元の動画の開始位置
+    var speed: Double                   // 逆再生なら負
+    var low: Double, high: Double       // 使ってよい範囲
+    var loop = false
+    var gap = Gap.hold
+
+    func source(_ t: Double) -> Double {
+        var s = from + (min(t, gap == .flow ? t : note) - start) * speed
+        if loop, high > low { s = low + (s - low).truncatingRemainder(dividingBy: high - low); if s < low { s += high - low } }
+        return max(low, min(high - 0.001, s))
+    }
+}
+/// ある瞬間に描くもの1つ
+struct Layer: Equatable {
+    var track: UUID, media: UUID, time: Double
+    var video: TrackVideo
+    var flipX = false, flipY = false
+    var scale = 1.0, dx = 0.0, dy = 0.0, turn = 0.0, opacity = 1.0
+
+    /// 画面全体を隙間なく覆っているか
+    var covers: Bool {
+        let v = video, e = 1e-6
+        return v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
+    }
+
+    /// 画面の点を元の映像の点に移す式（x' = m0·x + m1·y + m2, y' = m3·x + m4·y + m5）と、映像のうち使う範囲
+    func place(_ sw: Double, _ sh: Double, _ cw: Double, _ ch: Double) -> (m: [Double], box: [Double])? {
+        let v = video, rw = v.w * cw, rh = v.h * ch
+        guard sw > 0, sh > 0, rw > 0.5, rh > 0.5, scale > 0.001 else { return nil }
+        let base = v.fill ? max(rw / sw, rh / sh) : min(rw / sw, rh / sh), s = base * max(0.05, v.zoom)
+        let bw = min(sw, rw / s), bh = min(sh, rh / s)
+        let mx = sw / 2 + v.panX * (sw - bw) / 2, my = sh / 2 + v.panY * (sh - bh) / 2
+        let px = (v.x + v.w / 2) * cw + dx * rw, py = (v.y + v.h / 2) * ch + dy * rh
+        let a = -turn * .pi / 180, k = 1 / (s * scale), c = cos(a) * k, n = sin(a) * k
+        let fx = flipX ? -1.0 : 1, fy = flipY ? -1.0 : 1
+        let m0 = fx * c, m1 = -fx * n, m3 = fy * n, m4 = fy * c
+        return ([m0, m1, mx - m0 * px - m1 * py, m3, m4, my - m3 * px - m4 * py], [mx - bw / 2, my - bh / 2, mx + bw / 2, my + bh / 2])
+    }
+    /// 描くのに必要な元映像の細かさ（元の何倍で表示されるか）
+    func zoomFactor(_ sw: Double, _ sh: Double, _ cw: Double, _ ch: Double) -> Double {
+        let v = video, a = v.w * cw / sw, b = v.h * ch / sh
+        return (v.fill ? max(a, b) : min(a, b)) * v.zoom
+    }
+}
+
+extension Project {
+    /// 切り出しの範囲を、映像のある元の動画に読み替える
+    private func film(_ c: Clip) -> (media: Media, start: Double, end: Double, ratio: Double)? {
+        let id = c.raw?.media ?? c.media, a = c.raw?.start ?? c.start, b = c.raw?.end ?? c.end
+        guard let m = media.first(where: { $0.id == id }), m.hasVideo, b > a, c.end > c.start else { return nil }
+        return (m, a, b, (b - a) / (c.end - c.start))
+    }
+
+    /// 映像を出せる素材を使っているか
+    func hasFilm(_ t: Track) -> Bool {
+        func ok(_ id: UUID?) -> Bool { clips.first { $0.id == id }.map { film($0) != nil } ?? false }
+        if t.mode != .items { return ok(t.clip) }
+        return t.items.contains { i in ok(i.take.clip) || media.first { $0.id == i.take.media }?.hasVideo == true }
+    }
+
+    func cues(_ t: Track) -> [Cue] {
+        var out: [Cue] = []
+        let v = t.video
+        switch t.mode {
+        case .items:
+            for i in placed(t) where !i.item.mute && !i.item.isEmpty && i.length > 0 {
+                let k = i.item.take
+                guard let r = region(k) else { continue }
+                var from = r.start, low = r.start, high = r.start + r.length, ratio = 1.0, id = r.media
+                if let c = clips.first(where: { $0.id == k.clip }), let f = film(c) {
+                    ratio = f.ratio; id = f.media.id
+                    from = f.start + (r.start - c.start) * ratio; low = from; high = from + r.length * ratio
+                }
+                guard media.first(where: { $0.id == id })?.hasVideo == true else { continue }
+                let at = k.offset * ratio, sp = k.speed * ratio
+                let f = k.reverse ? high - at : from + at
+                out.append(Cue(start: i.start, end: i.start + i.length, note: i.start + i.length, index: 0, media: id, from: f, speed: k.reverse ? -sp : sp, low: low, high: high, loop: i.item.loop))
+            }
+        case .song:
+            guard let c = clips.first(where: { $0.id == t.clip }), let f = film(c) else { return [] }
+            let s = Swift.max(0, t.offset), skip = Swift.max(0, -t.offset)
+            out = [Cue(start: s, end: s + c.end - c.start - skip, note: s + c.end - c.start - skip, index: 0, media: f.media.id, from: f.start + skip * f.ratio, speed: f.ratio, low: f.start, high: f.end)]
+        default:
+            guard let c = clips.first(where: { $0.id == t.clip }), let f = film(c) else { return [] }
+            for n in t.notes.sorted(by: { ($0.beat, -$0.length) < ($1.beat, -$1.length) }) {
+                // 和音は1つの映像にまとめる
+                if let l = out.last, abs(seconds(n.beat) - l.start) < 0.002 { continue }
+                let s = seconds(n.beat), rate = t.mode == .speed ? pow(2, (Double(n.pitch + t.transpose) - c.root) / 12) : 1
+                let len = t.mode == .oneShot ? c.end - c.start : seconds(n.beat + n.length) - s
+                guard len > 0 else { continue }
+                out.append(Cue(start: s, end: s + len, note: s + len, index: 0, media: f.media.id, from: f.start, speed: rate * f.ratio, low: f.start, high: f.end))
+            }
+        }
+        out.sort { $0.start < $1.start }
+        for i in out.indices {
+            out[i].index = i; out[i].gap = v.gap
+            out[i].start += v.shift; out[i].end += v.shift; out[i].note += v.shift
+            let next = i + 1 < out.count ? out[i + 1].start + v.shift : .infinity
+            if v.gap != .hide { out[i].end = next }
+            else { out[i].end = min(out[i].end, next) }
+            if v.gap == .flow, !out[i].loop, let m = media.first(where: { $0.id == out[i].media }) { out[i].low = 0; out[i].high = m.duration }
+        }
+        return out
+    }
+}
+
+/// 描画用にまとめた台本。作ってからは変わらないので、裏の計算でも使える
+struct Stage {
+    struct Row { var id: UUID; var video: TrackVideo; var cues: [Cue] }
+    var rows: [Row] = []
+    var settings: VideoSettings
+    var length: Double          // 最後の音が終わる時刻
+
+    init(_ p: Project) {
+        settings = p.video
+        let g = p.gains()
+        for (i, t) in p.tracks.enumerated() where t.video.on && (t.video.evenMuted || !(t.mute || (g[i].0 == 0 && g[i].1 == 0))) {
+            let c = p.cues(t)
+            if !c.isEmpty { rows.append(Row(id: t.id, video: t.video, cues: c)) }
+        }
+        rows = rows.enumerated().sorted { ($0.element.video.order, $0.offset) < ($1.element.video.order, $1.offset) }.map(\.element)
+        length = rows.flatMap(\.cues).map(\.note).max() ?? 0
+    }
+    func cue(_ r: Row, _ t: Double) -> Cue? {
+        var a = 0, b = r.cues.count
+        while a < b { let m = (a + b) / 2; if r.cues[m].start <= t + 1e-9 { a = m + 1 } else { b = m } }
+        guard a > 0 else { return nil }
+        let c = r.cues[a - 1]
+        return t < c.end ? c : nil
+    }
+    /// 奥から順に。完全に隠れるものは省く
+    func layers(_ t: Double) -> [Layer] {
+        let all = every(t)
+        guard let k = all.lastIndex(where: \.covers) else { return all }
+        return Array(all[k...])
+    }
+    private func every(_ t: Double) -> [Layer] {
+        rows.compactMap { r in
+            guard let c = cue(r, t) else { return nil }
+            var l = Layer(track: r.id, media: c.media, time: c.source(t), video: r.video)
+            (l.flipX, l.flipY) = r.video.flip.at(c.index)
+            l.opacity = r.video.opacity
+            let m = r.video.motion
+            if m.on, m.seconds > 0, t - c.start < m.seconds {
+                let left = 1 - m.ease.at((t - c.start) / m.seconds)
+                l.scale = max(0.01, 1 + (m.scale - 1) * left); l.dx = m.x * left; l.dy = m.y * left; l.turn = m.turn * left
+                l.opacity *= max(0, min(1, 1 + (m.opacity - 1) * left))
+            }
+            return l.opacity > 0.002 ? l : nil
+        }
+    }
+}
+
+extension Project {
+    /// 映像のあるトラックを、画面いっぱいに等分して並べる
+    mutating func tile(_ ids: [UUID]) {
+        let n = ids.count
+        guard n > 0 else { return }
+        var cols = 1
+        // 1マスの形が画面の形に一番近くなる列数を選ぶ
+        for c in 1...n where abs(log(Double((n + c - 1) / c) / Double(c))) < abs(log(Double((n + cols - 1) / cols) / Double(cols))) - 1e-9 { cols = c }
+        let lines = (n + cols - 1) / cols
+        for (k, id) in ids.enumerated() {
+            guard let i = tracks.firstIndex(where: { $0.id == id }) else { continue }
+            let y = k / cols, across = y == lines - 1 ? n - y * cols : cols
+            tracks[i].video.w = 1 / Double(across); tracks[i].video.h = 1 / Double(lines)
+            tracks[i].video.x = Double(k - y * cols) / Double(across); tracks[i].video.y = Double(y) / Double(lines)
+            tracks[i].video.clip = true; tracks[i].video.fill = true
+        }
+    }
+}
