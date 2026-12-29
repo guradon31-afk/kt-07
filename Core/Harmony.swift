@@ -96,7 +96,7 @@ extension Project {
         }
         return plan.parts.enumerated().map { n, part in
             var h = t
-            h.id = UUID(); h.name = "\(t.name) \(part.label)"; h.solo = false
+            h.id = UUID(); h.name = "\(t.name) \(part.label)"; h.solo = false; h.sends = []
             h.volume = Swift.max(-48, t.volume + plan.volume)
             let side = plan.parts.count == 1 ? 0 : (n % 2 == 0 ? -1.0 : 1.0) * plan.spread / 100
             h.pan = Swift.max(-1, min(1, t.pan + side))

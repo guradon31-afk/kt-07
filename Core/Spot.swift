@@ -1,0 +1,51 @@
+import Foundation
+
+/// 数字で直すときの位置と大きさ。画面の画素で数え、位置は画面の中央からの距離
+struct Spot: Equatable {
+    var x = 0.0, y = 0.0, z = 0.0
+    var w = 0.0, h = 0.0
+    var turn = 0.0, skewX = 0.0, skewY = 0.0
+    var opacity = 1.0
+}
+/// 奥行きによる縮み。手前（負）ほど大きい
+func depth(_ z: Double) -> Double { 1024 / max(24, 1024 + z) }
+
+extension VisualObject {
+    /// b 拍目の状態
+    func spot(_ b: Double, _ s: VideoSettings) -> Spot {
+        let p = pose(b), sw = Double(s.width), sh = Double(s.height)
+        return Spot(x: (video.x + video.w / 2 + p.x - 0.5) * sw, y: (video.y + video.h / 2 + p.y - 0.5) * sh, z: z + p.z,
+                    w: video.w * p.scale * p.wide * sw, h: video.h * p.scale * sh,
+                    turn: turn + p.turn, skewX: skewX + p.skewX, skewY: skewY + p.skewY, opacity: video.opacity * p.opacity)
+    }
+    /// b 拍目の状態を変える。キーがあれば、その時刻のキーに書く。大きさは中心を動かさずに変わる
+    mutating func setSpot(_ b: Double, _ s: VideoSettings, _ change: (inout Spot) -> Void) {
+        let old = spot(b, s), sw = Double(s.width), sh = Double(s.height); var n = old; change(&n)
+        guard n != old else { return }
+        n.w = max(1, min(sw * 20, n.w)); n.h = max(1, min(sh * 20, n.h)); n.z = max(-1000, min(100_000, n.z))
+        n.skewX = max(-85, min(85, n.skewX)); n.skewY = max(-85, min(85, n.skewY)); n.opacity = max(0, min(1, n.opacity))
+        let kw = n.w / max(1e-6, old.w), kh = n.h / max(1e-6, old.h)
+        if keys.isEmpty {
+            if kind == .text { resize(kw != 1 ? kw : kh) } else {
+                video.x -= video.w * (kw - 1) / 2; video.w *= kw; video.y -= video.h * (kh - 1) / 2; video.h *= kh
+            }
+            video.x += (n.x - old.x) / sw; video.y += (n.y - old.y) / sh; z = n.z
+            turn = n.turn; skewX = n.skewX; skewY = n.skewY; video.opacity = n.opacity
+        } else {
+            let i = addKey(max(0, min(length, b)))
+            keys[i].pose.x += (n.x - old.x) / sw; keys[i].pose.y += (n.y - old.y) / sh; keys[i].pose.z += n.z - old.z
+            keys[i].pose.scale *= kh; keys[i].pose.wide *= kw / kh
+            keys[i].pose.turn += n.turn - old.turn; keys[i].pose.skewX += n.skewX - old.skewX; keys[i].pose.skewY += n.skewY - old.skewY
+            if n.opacity != old.opacity {
+                // もとが透明だと割合で表せないので、もとの方を戻す
+                if video.opacity < 0.001 { video.opacity = 1; for k in keys.indices { keys[k].pose.opacity = 0 } }
+                keys[i].pose.opacity = max(0, min(1, n.opacity / video.opacity))
+            }
+        }
+    }
+}
+extension Project {
+    /// 置いたものの始まりと長さを、コマの番号にそろえて変える
+    func frame(_ beat: Double) -> Int { Int((seconds(beat) * Double(video.fps)).rounded()) }
+    func beat(frame: Int) -> Double { beat(Double(frame) / Double(Swift.max(1, video.fps))) }
+}

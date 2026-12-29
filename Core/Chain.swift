@@ -88,23 +88,24 @@ extension LoudMax {
 // MARK: かける順番
 
 enum FX: String, Codable, CaseIterable, Identifiable {
-    case eq, attack, comp, ott, chorus, reverb, shock, peak, max
+    case kero, eq, attack, comp, ott, chorus, reverb, shock, peak, max
     var id: String { rawValue }
     var label: String {
         switch self {
+        case .kero: return "ピッチ補正（KeroVee型）"
         case .eq: return "イコライザー"; case .attack: return "アタック"; case .comp: return "コンプレッサー"; case .ott: return "OTT"
         case .chorus: return "コーラス"; case .reverb: return "リバーブ"; case .shock: return "音圧アップ（ABCD）"
         case .peak: return "リミッター（W1）"; case .max: return "マキシマイザー（LoudMax型）"
         }
     }
-    static let standard: [FX] = [.eq, .attack, .comp, .ott, .chorus, .reverb, .shock, .peak, .max]
+    static let standard: [FX] = [.kero, .eq, .attack, .comp, .ott, .chorus, .reverb, .shock, .peak, .max]
     /// 音圧を上げてから響きを足す。声を前に出すときの並び
-    static let voice: [FX] = [.eq, .attack, .comp, .ott, .shock, .peak, .chorus, .reverb, .max]
+    static let voice: [FX] = [.kero, .eq, .attack, .comp, .ott, .shock, .peak, .chorus, .reverb, .max]
     static let master: [FX] = [.ott, .shock, .peak, .max]
-    /// 重複や抜けを直す。後の版で増えた効果は最後に入る
+    /// 重複や抜けを直す。後の版で増えた効果は最後に入る（音程の補正だけは最初）
     static func tidy(_ a: [FX], _ all: [FX]) -> [FX] {
         var out: [FX] = []
-        for x in a + all where all.contains(x) && !out.contains(x) { out.append(x) }
+        for x in (a.contains(.kero) ? a : [.kero] + a) + all where all.contains(x) && !out.contains(x) { out.append(x) }
         return out
     }
 }

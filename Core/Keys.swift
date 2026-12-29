@@ -8,10 +8,12 @@ struct Pose: Codable, Equatable {
     var opacity = 1.0
     var zoom = 1.0, panX = 0.0, panY = 0.0
     var blur = 0.0
+    var z = 0.0, skewX = 0.0, skewY = 0.0
     func mix(_ o: Pose, _ k: Double) -> Pose {
         func m(_ a: Double, _ b: Double) -> Double { a + (b - a) * k }
         return Pose(x: m(x, o.x), y: m(y, o.y), scale: max(0.001, m(scale, o.scale)), wide: max(0.001, m(wide, o.wide)), turn: m(turn, o.turn), opacity: max(0, min(1, m(opacity, o.opacity))),
-                    zoom: max(0.05, m(zoom, o.zoom)), panX: m(panX, o.panX), panY: m(panY, o.panY), blur: max(0, m(blur, o.blur)))
+                    zoom: max(0.05, m(zoom, o.zoom)), panX: m(panX, o.panX), panY: m(panY, o.panY), blur: max(0, m(blur, o.blur)),
+                    z: m(z, o.z), skewX: m(skewX, o.skewX), skewY: m(skewY, o.skewY))
     }
 }
 struct KeyFrame: Codable, Equatable, Identifiable {
@@ -57,9 +59,10 @@ extension VisualObject {
     }
     /// b 拍目に画面で見える枠
     func shown(_ b: Double) -> TrackVideo {
-        guard !keys.isEmpty else { return video }
+        if keys.isEmpty, z == 0 { return video }
         let p = pose(b); var v = video, cx = v.x + v.w / 2 + p.x, cy = v.y + v.h / 2 + p.y
-        v.w *= p.scale * p.wide; v.h *= p.scale; cx -= v.w / 2; cy -= v.h / 2; v.x = cx; v.y = cy
+        let f = depth(z + p.z); cx = 0.5 + (cx - 0.5) * f; cy = 0.5 + (cy - 0.5) * f
+        v.w *= p.scale * p.wide * f; v.h *= p.scale * f; cx -= v.w / 2; cy -= v.h / 2; v.x = cx; v.y = cy
         return v
     }
     /// 前の版の「移動」をキーに直す

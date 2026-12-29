@@ -103,7 +103,7 @@ final class ItemTests: XCTestCase {
             }
         }
     }
-    func testShortMusic() async throws {    // 音MADで多い短い音
+    func testShortMusic() async throws {
         let p = setup(tone(0.06) { _ in 440 })
         let s = try await render(p, [item(0, 0.06) { $0.pitch = 3 }])
         XCTAssertEqual(s.l.count, 2880, accuracy: 1); XCTAssertGreaterThan(s.l.map { abs($0) }.max()!, 0.15)

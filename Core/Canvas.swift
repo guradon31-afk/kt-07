@@ -74,7 +74,7 @@ final class Still {
             let nx = max(1, min(9, look.across)), ny = max(1, min(9, look.down)), a = l.turn * .pi / 180
             var spots: [Layer] = []
             for j in 0..<ny { for i in 0..<nx {
-                var n = l; let ox = (Double(i) - Double(nx - 1) / 2) * l.scale * l.wide * v.w * cw, oy = (Double(j) - Double(ny - 1) / 2) * l.scale * v.h * ch
+                var n = l; let px = (Double(i) - Double(nx - 1) / 2) * l.scale * l.wide * v.w * cw, py = (Double(j) - Double(ny - 1) / 2) * l.scale * v.h * ch, (ox, oy) = l.lean(px, py)
                 n.dx += (ox * cos(a) - oy * sin(a)) / (v.w * cw); n.dy += (ox * sin(a) + oy * cos(a)) / (v.h * ch); spots.append(n)
             } }
             if look.shadow {

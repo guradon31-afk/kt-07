@@ -7,6 +7,7 @@ struct MixerView: View {
     let editor: Editor
     @State private var fx: Track?
     @State private var masterFX = false
+    @State private var send: Track?
     var body: some View {
         ScrollViewReader { reader in
             ScrollView(.horizontal) {
@@ -21,7 +22,8 @@ struct MixerView: View {
             MasterSheet(editor: editor)
                 .presentationDetents([.medium, .large])
         }
-        .sheet(item: $fx) { t in EffectsSheet(fx: editor.bind(t.id, \.fx, Effects())).presentationDetents([.medium, .large]) }
+        .sheet(item: $send) { t in SendSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }
+        .sheet(item: $fx) { t in EffectsSheet(fx: editor.bind(t.id, \.fx, Effects()), editor: editor, track: t.id).presentationDetents([.medium, .large]) }
     }
     private var master: some View {
         VStack(spacing: 4) {
@@ -37,10 +39,11 @@ struct MixerView: View {
             PanBar(value: Binding(get: { t.pan }, set: { v in editor.editTrack(t.id) { $0.pan = v } }))
             HStack(alignment: .top, spacing: 4) {
                 Fader(value: editor.bind(t.id, \.volume, 0), level: { editor.player.meter(i) }, active: editor.playing)
-                VStack(spacing: 5) {
-                    TrackFlag(text: "M", label: "ミュート", on: t.mute, color: .red) { editor.editTrack(t.id) { $0.mute.toggle() } }
-                    TrackFlag(text: "S", label: "ソロ", on: t.solo, color: .yellow) { editor.editTrack(t.id) { $0.solo.toggle() } }
-                    TrackFlag(text: "FX", label: "エフェクト", on: t.fx.active, color: .green) { fx = t }
+                VStack(spacing: 4) {
+                    TrackFlag(text: "M", label: "ミュート", on: t.mute, color: .red, height: 24) { editor.editTrack(t.id) { $0.mute.toggle() } }
+                    TrackFlag(text: "S", label: "ソロ", on: t.solo, color: .yellow, height: 24) { editor.editTrack(t.id) { $0.solo.toggle() } }
+                    TrackFlag(text: "FX", label: "エフェクト", on: t.fx.active, color: .green, height: 24) { fx = t }
+                    TrackFlag(text: "送", label: "センド", on: !t.sends.isEmpty || !t.toMaster, color: .cyan, height: 24) { send = t }
                 }
             }
             Text("\(i + 1) \(t.name)").font(.caption2).lineLimit(1).frame(maxWidth: .infinity)
@@ -351,6 +354,8 @@ struct MasterSheet: View {
 
 struct EffectsSheet: View {
     @Binding var fx: Effects
+    var editor: Editor?
+    var track: UUID?             // トラックのエフェクトなら、音符を受け取れる
     var body: some View {
         Form {
             OrderSection(order: $fx.order, all: FX.standard, isOn: { fx.isOn($0) },
@@ -361,6 +366,7 @@ struct EffectsSheet: View {
     }
     @ViewBuilder private func section(_ x: FX) -> some View {
         switch x {
+        case .kero: KeroSection(k: $fx.kero, editor: editor, track: track)
         case .eq: eq
         case .attack: attack
         case .comp: comp

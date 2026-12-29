@@ -3,7 +3,9 @@ import Observation
 
 /// 鳴らし直しを減らすための記憶
 struct RenderCache {
-    struct Entry { var track: Track; var clips: [Clip]; var tempo: [TempoEvent]; var overlap: Overlap; var stem: Bank }
+    struct Entry { var track: Track; var clips: [Clip]; var tempo: [TempoEvent]; var overlap: Overlap; var stem: Bank; var notes: [SentNote] = []; var from: [Source] = []; var stamp = UUID() }
+    /// 受け取った音がどれで、どの大きさだったか
+    struct Source: Equatable { var stamp: UUID; var l: Float; var r: Float }
     var stems: [UUID: Entry] = [:]
     var voices: [UUID: (clip: Clip, voice: Voice)] = [:]
     var items = ItemCache()
@@ -37,7 +39,7 @@ func loadVoice(_ c: Clip, _ p: Project) async throws -> Voice? {
 func renderAll(_ p: Project, _ old: RenderCache, keep: (UUID, RenderCache.Entry) -> Void = { _, _ in }) async throws -> RenderCache {
     var next = RenderCache()
     next.items = old.items
-    for t in p.tracks {
+    for t in p.renderOrder {
         try Task.checkCancellation()
         if MediaIO.freeMemory < 300 { next.items = ItemCache() }     // 残りが少なければ作業用の音を捨てる
         let clip = p.clips.first { $0.id == t.clip }
@@ -46,7 +48,11 @@ func renderAll(_ p: Project, _ old: RenderCache, keep: (UUID, RenderCache.Entry)
             if let v = old.voices[clip.id], v.clip == clip { next.voices[clip.id] = v }
             else if let v = try await loadVoice(clip, p) { next.voices[clip.id] = (clip, v) }
         }
-        if let e = old.stems[t.id], e.track.sameSound(t), e.clips == used, e.tempo == p.tempo, t.mode != .items || e.overlap == p.overlap { next.stems[t.id] = e; continue }
+        // ほかのトラックから送られてきた音符と音。送り元は先に出来ている
+        var feed = Feed(), from: [RenderCache.Source] = []
+        if t.fx.kero.on, t.fx.kero.toMidi { feed.notes = p.notes(to: t.id) }
+        for s in p.sources(t.id) { if let e = next.stems[s.from] { feed.sounds.append((e.stem, s.l, s.r)); from.append(.init(stamp: e.stamp, l: s.l, r: s.r)) } }
+        if let e = old.stems[t.id], e.notes == feed.notes, e.from == from, e.track.sameSound(t), e.clips == used, e.tempo == p.tempo, t.mode != .items || e.overlap == p.overlap { next.stems[t.id] = e; continue }
         var song: Stereo?
         if t.mode == .song, let clip, let m = p.media.first(where: { $0.id == clip.media }) {
             song = try await MediaIO.decode(Files.dir(p.id).appendingPathComponent(m.file), from: clip.start, to: clip.end)
@@ -55,12 +61,12 @@ func renderAll(_ p: Project, _ old: RenderCache, keep: (UUID, RenderCache.Entry)
         next.changed = true
         let stem: Stem
         if t.mode == .items {
-            stem = try await renderItems(t, p, &next.items) { id, a, b in
+            stem = try await renderItems(t, p, &next.items, feed: feed) { id, a, b in
                 guard let m = p.media.first(where: { $0.id == id }) else { throw AppError("元のファイルがありません") }
                 return try await MediaIO.decode(Files.dir(p.id).appendingPathComponent(m.file), from: a, to: b)
             }
-        } else { stem = renderTrack(t, p, voice: voice, song: song) }
-        let e = RenderCache.Entry(track: t, clips: used, tempo: p.tempo, overlap: p.overlap, stem: Bank(stem))
+        } else { stem = renderTrack(t, p, voice: voice, song: song, feed: feed) }
+        let e = RenderCache.Entry(track: t, clips: used, tempo: p.tempo, overlap: p.overlap, stem: Bank(stem), notes: feed.notes, from: from)
         next.stems[t.id] = e; keep(t.id, e)
     }
     return next
@@ -103,7 +109,7 @@ final class Editor {
     func edit(_ change: (inout Project) -> Void) {
         var p = project; change(&p)
         guard p != project else { return }
-        p.link(from: project)
+        p.link(from: project); p.tidySends()
         if Date().timeIntervalSince(lastEdit) > 0.6 { past.append(project); if past.count > 100 { past.removeFirst() } }
         lastEdit = Date(); future = []; project = p
         refresh()

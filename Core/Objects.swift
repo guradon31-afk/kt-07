@@ -42,6 +42,7 @@ struct VisualObject: Codable, Equatable, Identifiable {
     var sound = true, volume = 0.0  // 動画の音も鳴らす
     var video = TrackVideo()        // 位置と大きさ、出だしの動き
     var flipX = false, flipY = false, turn = 0.0
+    var z = 0.0, skewX = 0.0, skewY = 0.0        // 奥行きと傾斜（度）
     var leave = Motion(scale: 1, opacity: 0, ease: Ease(kind: .sine, side: .in))        // 消えるときの動き
     var travel = Travel()           // 前の版の「移動」。読み込むときにキーへ直す
     var keys: [KeyFrame] = []       // 時刻の順

@@ -42,8 +42,8 @@ final class ChainTests: XCTestCase {
         XCTAssertGreaterThan(real(lm(hot) { $0.threshold = 0; $0.isp = false }), 1.3); XCTAssertLessThan(real(lm(hot) { $0.threshold = 0 }), 1.03)
     }
     func testOrder() throws {
-        XCTAssertEqual(FX.tidy([.reverb, .eq, .reverb], FX.standard).prefix(2), [.reverb, .eq]); XCTAssertEqual(Set(FX.tidy([], FX.standard)), Set(FX.allCases))
-        var o = FX.standard; o.shift(.eq, -1); XCTAssertEqual(o, FX.standard); o.shift(.eq, 1); XCTAssertEqual(o.prefix(2), [.attack, .eq])
+        XCTAssertEqual(FX.tidy([.reverb, .eq, .reverb], FX.standard).prefix(3), [.kero, .reverb, .eq]); XCTAssertEqual(Set(FX.tidy([], FX.standard)), Set(FX.allCases))
+        var o = FX.standard; o.shift(.kero, -1); XCTAssertEqual(o, FX.standard); o.shift(.kero, 1); XCTAssertEqual(o.prefix(2), [.eq, .kero])
         // 歪ませてから削るか、削ってから歪ませるかで結果が変わる
         var e = Effects(); e.lowCut = 400; e.shock.amount = 100
         func go(_ a: [FX]) -> [Float] { e.order = a; var l = tone(0.5) { _ in 110 }, r: [Float]? = nil; e.apply(&l, &r); return l }

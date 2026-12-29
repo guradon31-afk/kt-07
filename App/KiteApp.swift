@@ -153,9 +153,19 @@ struct Knob: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     var format = "%.1f"
+    private func nudge(_ d: Double) {
+        let digits = format.split(separator: ".").last.flatMap { Int($0.prefix(1)) } ?? 1, step = pow(10, -Double(digits))
+        value = max(range.lowerBound, min(range.upperBound, ((value / step).rounded() + d) * step))
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack { Text(title); Spacer(); Text(String(format: format, value)).monospacedDigit().foregroundStyle(.secondary) }.font(.subheadline)
+            HStack(spacing: 4) {
+                Text(title); Spacer()
+                // 数字は直接打ち込める。両側のボタンは、見えている一番下の桁を1つ動かす
+                NudgeButton(icon: "chevron.left", label: "\(title)を減らす") { nudge(-1) }
+                NumberField(value: $value, range: range, format: format).multilineTextAlignment(.center).frame(width: 66, height: 30).background(Color(white: 0.5, opacity: 0.18), in: .rect(cornerRadius: 6))
+                NudgeButton(icon: "chevron.right", label: "\(title)を増やす") { nudge(1) }
+            }.font(.subheadline)
             Slider(value: $value, in: range)
         }
     }

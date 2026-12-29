@@ -43,7 +43,7 @@ final class Projector {
         let s = stage.settings, k = (playing ? fine : 854) / Double(max(s.width, s.height)), w = Int(Double(s.width) * k), h = Int(Double(s.height) * k), memory = memory
         queue.async { [weak self] in
             let began = CACurrentMediaTime()
-            let c = Still(w, h), cw = Double(c.w), ch = Double(c.h), list = stage.layers(t + 1 / 60)
+            let c = Still(w, h), cw = Double(c.w), ch = Double(c.h), list = stage.layers(t + 0.5 / Double(max(1, s.fps)))
             c.fill(s)
             c.draw(list, threads: 2) { l in
                 if let f = reel.frame(l, cw, ch, wait: !playing) { memory.last[l.track] = (l.media, f); return f }
@@ -105,6 +105,7 @@ struct VideoView: View {
     @State private var shot: URL?
     @State private var hold: TrackVideo?         // 動かし始めたときの形
     @State private var held: VisualObject?
+    @State private var pad = false               // 数字で直す画面を出しているか
     private struct Pick: Identifiable { var id: UUID; var track: Bool }
     private var film: [Track] { editor.project.tracks.filter { editor.project.hasFilm($0) } }
 
@@ -112,12 +113,17 @@ struct VideoView: View {
         let s = editor.project.video
         VStack(spacing: 0) {
             screen(CGFloat(s.width) / CGFloat(max(1, s.height)))
-            bar
-            Picker("表示", selection: $mode) { Text("レイヤー").tag(0); Text("トラックの映像").tag(1) }
-                .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6)
+            if !(pad && mode == 0) {
+                bar
+                Picker("表示", selection: $mode) { Text("レイヤー").tag(0); Text("トラックの映像").tag(1) }
+                    .pickerStyle(.segmented).padding(.horizontal).padding(.bottom, 6)
+            }
             if mode == 0 {
                 tools
-                LayerTimeline(editor: editor, picked: $picked, open: { detail = Pick(id: $0, track: false) })
+                if pad {
+                    if let o = editor.object(picked) { SpotPad(editor: editor, id: o.id).id(o.id) }
+                    else { ContentUnavailableView("選ばれていません", systemImage: "hand.tap", description: Text("左上の✓を押して、一覧から動かしたいものを選んでください")) }
+                } else { LayerTimeline(editor: editor, picked: $picked, open: { detail = Pick(id: $0, track: false) }) }
             } else { tracks }
         }
         .onAppear { projector.update(editor.project, editor.dir, proxies: editor.proxies); editor.makeProxies() }
@@ -195,13 +201,18 @@ struct VideoView: View {
         }.font(.subheadline).padding(.horizontal).padding(.vertical, 8)
     }
     private func save(_ png: Bool) {
-        let p = editor.project, d = editor.dir, t = editor.player.seconds + 1 / 60
+        let p = editor.project, d = editor.dir, t = editor.player.seconds + 0.5 / Double(max(1, editor.project.video.fps))
         if editor.playing { editor.toggle() }
         Task { do { shot = try await Task.detachedValue { try await Drawing.snapshot(p, d, at: t, png: png) } } catch { editor.message = error.localizedDescription } }
     }
     private var tools: some View {
         let o = editor.object(picked)
-        return HStack(spacing: 22) {
+        return HStack(spacing: 18) {
+            Button { pad.toggle() } label: {
+                Label(pad ? "一覧に戻る" : "数字で動かす", systemImage: pad ? "checkmark" : "move.3d").labelStyle(.titleAndIcon).font(.caption.bold())
+                    .padding(.horizontal, 9).padding(.vertical, 6).background(Color.accentColor.opacity(0.25), in: .capsule)
+            }.disabled(o == nil && !pad)
+            Group {
             Button("設定", systemImage: "slider.horizontal.3") { if let o { detail = Pick(id: o.id, track: false) } }
             Button("キーを追加", systemImage: "diamond.fill") { if let o { editor.pose(o.id) { _ in } } }
             Button("分割", systemImage: "scissors") {
@@ -217,10 +228,11 @@ struct VideoView: View {
                 editor.edit { $0.objects.append(n) }; picked = n.id
             }
             Button("削除", systemImage: "trash") { editor.edit { $0.objects.removeAll { $0.id == picked } }; picked = nil }
-            Spacer()
+            }.disabled(o == nil)
+            Spacer(minLength: 0)
             Text(o.map { $0.kind == .text ? $0.caption.text : $0.name } ?? "選択なし").font(.caption).lineLimit(1).foregroundStyle(.secondary)
         }
-        .labelStyle(.iconOnly).disabled(o == nil).padding(.horizontal).padding(.vertical, 6)
+        .labelStyle(.iconOnly).padding(.horizontal).padding(.vertical, 6)
     }
 
     // MARK: トラックの映像
@@ -280,8 +292,10 @@ struct VideoView: View {
         guard let id = picked else { return }
         if mode == 0 {
             guard let o = editor.object(id) else { return }
-            if o.keys.isEmpty { editor.editObject(id) { $0.video.x = x; $0.video.y = y } }
-            else if let v = shape { let dx = x - v.x, dy = y - v.y; editor.pose(id) { $0.x += dx; $0.y += dy } }
+            if let v = shape {
+                let f = depth(o.spot(editor.project.beat(editor.player.seconds) - o.beat, editor.project.video).z), dx = (x - v.x) / f, dy = (y - v.y) / f
+                if o.keys.isEmpty { editor.editObject(id) { $0.video.x += dx; $0.video.y += dy } } else { editor.pose(id) { $0.x += dx; $0.y += dy } }
+            }
         } else { editor.editTrack(id) { $0.video.x = x; $0.video.y = y } }
     }
     private func grow(_ k: Double, _ size: CGSize) {
@@ -557,6 +571,9 @@ struct ObjectSheet: View {
                 Knob(title: "枠の高さ", value: bind(\.video.h), range: 0.01...3, format: "%.3f")
             }
             Knob(title: "回転（度）", value: bind(\.turn), range: -180...180, format: "%.0f")
+            Knob(title: "奥行き（大きいほど遠い）", value: bind(\.z), range: -1000...4000, format: "%.0f")
+            Knob(title: "X傾斜（度）", value: bind(\.skewX), range: -85...85)
+            Knob(title: "Y傾斜（度）", value: bind(\.skewY), range: -85...85)
             Knob(title: "不透明度", value: bind(\.video.opacity), range: 0...1, format: "%.2f")
             Toggle("左右反転", isOn: bind(\.flipX)); Toggle("上下反転", isOn: bind(\.flipY))
             Stepper("レイヤー：\(o.layer)（大きいほど手前）", value: bind(\.layer), in: 1...100)
@@ -602,6 +619,9 @@ private struct KeySection: View {
                 Knob(title: "拡大率（倍）", value: bind(\.scale), range: 0.01...8, format: "%.2f")
                 Knob(title: "横だけの伸び（倍）", value: bind(\.wide), range: 0.05...5, format: "%.2f")
                 Knob(title: "回転（度）", value: bind(\.turn), range: -1080...1080, format: "%.0f")
+                Knob(title: "奥行き", value: bind(\.z), range: -1000...4000, format: "%.0f")
+                Knob(title: "X傾斜（度）", value: bind(\.skewX), range: -85...85)
+                Knob(title: "Y傾斜（度）", value: bind(\.skewY), range: -85...85)
                 Knob(title: "不透明度", value: bind(\.opacity), range: 0...1, format: "%.2f")
                 Knob(title: "枠の中の寄り（倍）", value: bind(\.zoom), range: 0.2...8, format: "%.2f")
                 Knob(title: "枠の中の左右", value: bind(\.panX), range: -1...1, format: "%.2f")
@@ -669,7 +689,7 @@ private struct LookSection: View {
     }
 }
 
-private struct EasePicker: View {
+struct EasePicker: View {
     @Binding var ease: Ease
     var body: some View {
         Picker("イージング", selection: $ease.kind) { ForEach(EaseKind.allCases) { Text($0.label).tag($0) } }

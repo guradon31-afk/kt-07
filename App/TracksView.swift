@@ -7,6 +7,7 @@ struct TracksView: View {
     let openArrange: () -> Void
     @State private var converting: Track?
     @State private var harmony: Track?
+    @State private var sending: Track?
     @State private var picking = false
     @State private var song: MidiSong?
     @State private var editing: Track?
@@ -51,12 +52,13 @@ struct TracksView: View {
                         VStack(alignment: .leading) {
                             Text(t.name).lineLimit(1)
                             Text(detail(t)).font(.caption)
-                                .foregroundStyle(t.clip == nil && t.mode != .items ? Color.orange : Color.secondary)
+                                .foregroundStyle(t.clip == nil && t.mode != .items && t.sends.isEmpty ? Color.orange : Color.secondary)
                         }
                         Spacer()
                         Menu("設定") {
                             Button("トラック設定") { editing = t }
                             Button("ハモリを作る") { harmony = t }
+                            Button("センド（ほかのトラックへ送る）") { sending = t }
                             if t.mode != .song, t.mode != .items { Button("アイテム化") { converting = t }.disabled(t.notes.isEmpty) }
                         }.buttonStyle(.bordered)
                         if t.mode == .items { Button("配置") { editor.selected = t.id; openArrange() }.buttonStyle(.bordered) }
@@ -84,11 +86,14 @@ struct TracksView: View {
         .sheet(isPresented: $listening) { ListenSheet(editor: editor) }
         .sheet(item: $converting) { t in ConvertSheet(editor: editor, track: t, done: openArrange) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
+        .sheet(item: $sending) { t in SendSheet(editor: editor, id: t.id) }
         .sheet(item: $editing) { t in TrackSettings(editor: editor, id: t.id) }
     }
     private func detail(_ t: Track) -> String {
-        if t.mode == .items { return "アイテム\(t.items.count)個" }
-        return clipName(t.clip) + "・" + (t.mode == .song ? "曲" : "\(t.notes.count)音")
+        let to = t.sends.filter { !$0.mute && ($0.midi || $0.audio) }.compactMap { s in editor.track(s.to)?.name }
+        let tail = to.isEmpty ? "" : " → " + to.joined(separator: "、")
+        if t.mode == .items { return "アイテム\(t.items.count)個" + tail }
+        return clipName(t.clip) + "・" + (t.mode == .song ? "曲" : "\(t.notes.count)音") + tail
     }
     private func clipName(_ id: UUID?) -> String { editor.project.clips.first { $0.id == id }?.name ?? "素材なし" }
 }

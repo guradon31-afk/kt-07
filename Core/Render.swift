@@ -14,7 +14,10 @@ func cut(_ x: [Float], _ start: Double, _ end: Double) -> [Float] {
 }
 
 /// 1トラック分の音を作る（音量・パンはまだ掛けない）
-func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem {
+func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?, feed: Feed = Feed()) -> Stem {
+    finish(dry(t, p, voice: voice, song: song), t, feed)
+}
+private func dry(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem {
     var stem = Stem()
     if t.mode == .items { return stem }
     if t.mode == .song {
@@ -67,6 +70,5 @@ func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem
             }
         }
     }
-    t.fx.apply(&stem.l, &stem.r)
     return stem
 }

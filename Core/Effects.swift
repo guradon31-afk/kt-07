@@ -67,6 +67,7 @@ extension Effects {
 
     func isOn(_ x: FX) -> Bool {
         switch x {
+        case .kero: return kero.on
         case .eq: return lowCut > 20.5 || low != 0 || mid != 0 || high != 0
         case .attack: return attack != 0 || sustain != 0
         case .comp: return comp
@@ -80,9 +81,10 @@ extension Effects {
     }
     var active: Bool { FX.allCases.contains(where: isOn) }
 
-    func apply(_ l: inout [Float], _ r: inout [Float]?) {
+    func apply(_ l: inout [Float], _ r: inout [Float]?, _ notes: [SentNote] = []) {
         for x in FX.tidy(order, FX.standard) where isOn(x) {
             switch x {
+            case .kero: kero.apply(&l, &r, notes)
             case .eq: equalize(&l, &r)
             case .attack: shapeTransients(&l, &r)
             case .comp: compress(&l, &r)

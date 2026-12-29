@@ -185,18 +185,31 @@ struct Layer: Equatable {
     var flipX = false, flipY = false
     var wide = 1.0
     var scale = 1.0, dx = 0.0, dy = 0.0, turn = 0.0, opacity = 1.0
+    var skewX = 0.0, skewY = 0.0
 
     /// 画面全体を隙間なく覆っているか
     var covers: Bool {
         let v = video, e = 1e-6
-        return object == nil && !v.look.opens && wide >= 1 && v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
+        return object == nil && !v.look.opens && wide >= 1 && v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && skewX == 0 && skewY == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
     }
 
     mutating func pose(_ p: Pose) {
         if video.w > 0, video.h > 0 { dx += p.x / video.w; dy += p.y / video.h }
-        scale *= p.scale; wide *= p.wide; turn += p.turn; opacity *= p.opacity
+        scale *= p.scale; wide *= p.wide; turn += p.turn; opacity *= p.opacity; skewX += p.skewX; skewY += p.skewY
         video.zoom *= p.zoom; video.panX = max(-1, min(1, video.panX + p.panX)); video.panY = max(-1, min(1, video.panY + p.panY)); video.look.blur += p.blur
     }
+    /// 奥へ動かす。画面の中央に向かって縮む
+    mutating func sink(_ z: Double) {
+        guard z != 0, video.w > 0, video.h > 0 else { return }
+        let f = depth(z)
+        dx += (video.x + video.w / 2 + dx * video.w - 0.5) * (f - 1) / video.w; dy += (video.y + video.h / 2 + dy * video.h - 0.5) * (f - 1) / video.h
+        scale *= f
+    }
+    /// 傾けたときの、中心からのずれ
+    func lean(_ x: Double, _ y: Double) -> (Double, Double) {
+        let (a, b) = slant; return (x - y * a, y + x * b)
+    }
+    private var slant: (Double, Double) { (tan(max(-85, min(85, skewX)) * .pi / 180), tan(max(-85, min(85, skewY)) * .pi / 180)) }
     /// 決めた動きを、割合 k だけかける
     mutating func shift(_ m: Motion, _ k: Double) {
         scale *= max(0.01, 1 + (m.scale - 1) * k); dx += m.x * k; dy += m.y * k; turn += m.turn * k
@@ -213,7 +226,12 @@ struct Layer: Equatable {
         let px = (v.x + v.w / 2) * cw + dx * rw, py = (v.y + v.h / 2) * ch + dy * rh
         let a = -turn * .pi / 180, k = 1 / (s * scale), c = cos(a) * k, n = sin(a) * k
         let fx = flipX ? -1.0 : 1, fy = flipY ? -1.0 : 1
-        let m0 = fx * c / wide, m1 = -fx * n / wide, m3 = fy * n, m4 = fy * c
+        var m0 = fx * c / wide, m1 = -fx * n / wide, m3 = fy * n, m4 = fy * c
+        if skewX != 0 || skewY != 0 {
+            let (p, q) = slant, d = 1 + p * q
+            guard abs(d) > 0.02 else { return nil }         // つぶれて線になる
+            m0 = fx * (c + p * n) / d / wide; m1 = fx * (p * c - n) / d / wide; m3 = fy * (n - q * c) / d; m4 = fy * (c + q * n) / d
+        }
         return ([m0, m1, mx - m0 * px - m1 * py, m3, m4, my - m3 * px - m4 * py], [mx - bw / 2 + bw * v.look.left, my - bh / 2 + bh * v.look.top, mx + bw / 2 - bw * v.look.right, my + bh / 2 - bh * v.look.bottom])
     }
     /// 描くのに必要な元映像の細かさ（元の何倍で表示されるか）
@@ -311,8 +329,8 @@ struct Stage {
         if let (q, s) = last, q.tempo == p.tempo, q.media == p.media, q.clips == p.clips, q.overlap == p.overlap, q.objects.map(\.id) == p.objects.map(\.id) {
             for t in q.tracks { if let r = s.rows.first(where: { $0.id == t.id }) { ready[t.id] = (t, r.cues) } }
         }
-        let g = p.gains()
-        for (i, t) in p.tracks.enumerated() where t.video.on && (t.video.evenMuted || !(t.mute || (g[i].0 == 0 && g[i].1 == 0))) {
+        let on = p.audible()
+        for (i, t) in p.tracks.enumerated() where t.video.on && (t.video.evenMuted || on[i]) {
             let c = ready[t.id].flatMap { $0.0 == t ? $0.1 : nil } ?? p.cues(t)
             if !c.isEmpty { rows.append(Row(id: t.id, video: t.video, cues: c)) }
         }
@@ -345,7 +363,9 @@ struct Stage {
                 l.flipX = o.flipX; l.flipY = o.flipY; l.turn += o.turn
                 if o.kind != .movie { l.object = o }
                 if o.leave.on, o.leave.seconds > 0, c.end - t < o.leave.seconds { l.shift(o.leave, o.leave.ease.at(1 - (c.end - t) / o.leave.seconds)) }
-                if !o.keys.isEmpty { l.pose(r.pose(t)) }
+                l.skewX = o.skewX; l.skewY = o.skewY
+                let p = r.pose(t); if !o.keys.isEmpty { l.pose(p) }
+                l.sink(o.z + p.z)
             }
             let (sx, sy) = r.video.look.shake(t)
             if r.video.w > 0, r.video.h > 0 { l.dx += sx / r.video.w; l.dy += sy / r.video.h }

@@ -540,7 +540,7 @@ func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout It
     return s
 }
 
-func renderItems(_ t: Track, _ p: Project, _ cache: inout ItemCache, _ load: SourceLoader) async throws -> Stem {
+func renderItems(_ t: Track, _ p: Project, _ cache: inout ItemCache, feed: Feed = Feed(), _ load: SourceLoader) async throws -> Stem {
     var l: [Float] = [], r: [Float] = []
     for x in p.placed(t) where !x.item.mute {
         try Task.checkCancellation()
@@ -572,9 +572,7 @@ func renderItems(_ t: Track, _ p: Project, _ cache: inout ItemCache, _ load: Sou
             }
         }
     }
-    var right: [Float]? = r
-    t.fx.apply(&l, &right)
-    return Stem(l: l, r: right)
+    return finish(Stem(l: l, r: r), t, feed)
 }
 
 // MARK: 保存形式
@@ -602,6 +600,7 @@ func decodeProject(_ data: Data) throws -> Project {
     p.merge(try object(Project(name: ""))) { a, _ in a }
     p["video"] = deep(p["video"], try object(VideoSettings()))
     let fxBase = try object(Effects()), videoBase = try object(TrackVideo())
+    let sendBase = try object(Send(to: UUID()))
     let takeBase = try object(Take()), itemBase = try object(Item(beat: 0, length: 1))
     p["media"] = fill(p["media"], ["made": false, "still": false, "silent": false])
     let objectBase = try object(VisualObject()), keyBase = try object(KeyFrame())
@@ -612,11 +611,11 @@ func decodeProject(_ data: Data) throws -> Project {
         if var fx = t["fx"] as? [String: Any] {
             // 前の版の「音圧アップを先に」を、順番の設定に置き換える
             if fx["order"] == nil, fx["loudFirst"] as? Bool == true { fx["order"] = FX.voice.map(\.rawValue) }
-            t["fx"] = fx.merging(fxBase) { a, _ in a }
+            t["fx"] = deep(fx, fxBase)
         }
-        t["video"] = deep(t["video"], videoBase)
+        t["sends"] = fill(t["sends"], sendBase); t["video"] = deep(t["video"], videoBase)
         t["items"] = fill(t["items"], itemBase).map { i -> [String: Any] in
-            var i = i; i["takes"] = fill(i["takes"], takeBase); if let f = i["fx"] as? [String: Any] { i["fx"] = f.merging(fxBase) { a, _ in a } }; return i
+            var i = i; i["takes"] = fill(i["takes"], takeBase); if let f = i["fx"] as? [String: Any] { i["fx"] = deep(f, fxBase) }; return i
         }
         return t
     }

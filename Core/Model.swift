@@ -53,6 +53,7 @@ enum PlayMode: String, Codable, CaseIterable, Identifiable {
 }
 
 struct Effects: Codable, Hashable {
+    var kero = Kero()           // 音程の自動補正
     var lowCut = 20.0           // Hz（20以下で無効）
     var low = 0.0, mid = 0.0, high = 0.0   // dB
     var midFreq = 1500.0
@@ -90,6 +91,8 @@ struct Track: Codable, Equatable, Identifiable {
     var fadeOn = false          // トラック共通のフェードを全アイテム・全音符に使う
     var fadeIn = Fade(), fadeOut = Fade()
     var video = TrackVideo()
+    var sends: [Send] = []
+    var toMaster = true         // マスターへも出す
     var film: Int?              // レイヤーに置いた動画の音を入れるトラックなら、その番号
 
     /// 音量・パン以外（＝鳴らし直しが必要な設定）が同じか
@@ -97,6 +100,7 @@ struct Track: Codable, Equatable, Identifiable {
         var a = self, b = o
         for k in [\Track.volume, \Track.pan] { a[keyPath: k] = 0; b[keyPath: k] = 0 }
         for k in [\Track.mute, \Track.solo] { a[keyPath: k] = false; b[keyPath: k] = false }
+        a.sends = []; b.sends = []; a.toMaster = true; b.toMaster = true
         a.name = ""; b.name = ""; a.video = TrackVideo(); b.video = TrackVideo()
         return a == b
     }
@@ -163,9 +167,8 @@ struct Project: Codable, Equatable, Identifiable {
     var masterGain: Float { Float(pow(10, master / 20)) }
 
     func gains() -> [(Float, Float)] {
-        let solo = tracks.contains(where: \.solo)
-        return tracks.map { t in
-            if t.mute || (solo && !t.solo) { return (0, 0) }
+        return zip(tracks, audible()).map { t, on in
+            if !on || !t.toMaster { return (0, 0) }
             let g = pow(10, t.volume / 20)
             // 中央で0dBになるパン
             return (Float(g * min(1, 1 - t.pan)), Float(g * min(1, 1 + t.pan)))
