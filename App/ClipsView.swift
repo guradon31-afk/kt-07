@@ -27,7 +27,7 @@ struct ClipsView: View {
                 Button("ファイルから動画・音声を選ぶ") { files = true }
             }
             Section("元の動画・音声") {
-                ForEach(editor.project.media.filter { !$0.made }) { m in
+                ForEach(editor.project.media.filter(\.hasSound)) { m in
                     HStack {
                         Image(systemName: m.hasVideo ? "film" : "music.note")
                         Text(m.name).lineLimit(1)

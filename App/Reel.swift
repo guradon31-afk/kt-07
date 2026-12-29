@@ -32,6 +32,8 @@ final class Reel: @unchecked Sendable {
     private var tapes: [UUID: Tape] = [:]
     private var clock = 0, total = 0
     private var trouble: Error?
+    private var stills: [Drawing.Key: (still: Still, used: Int)] = [:]
+    private var files: [UUID: URL] = [:]
     private let limit: Int, fps: Double
     private let loader = DispatchQueue(label: "reel", qos: .userInitiated)
     /// falseになったら待つのをやめる
@@ -40,6 +42,7 @@ final class Reel: @unchecked Sendable {
     init(limitMB: Int, fps: Int) { limit = limitMB * 1_048_576; self.fps = Double(fps) }
 
     func open(_ media: [Media], in dir: URL) async {
+        lock.withLock { for m in media where m.still { files[m.id] = dir.appendingPathComponent(m.file) } }
         for m in media where m.hasVideo && lock.withLock({ tapes[m.id] == nil }) {
             let a = AVURLAsset(url: dir.appendingPathComponent(m.file))
             guard let t = try? await a.loadTracks(withMediaType: .video).first, let (size, turn) = try? await t.load(.naturalSize, .preferredTransform) else { continue }
@@ -48,7 +51,7 @@ final class Reel: @unchecked Sendable {
         }
     }
     var error: Error? { lock.withLock { trouble } }
-    func purge() { lock.withLock { parts = [:]; total = 0 } }
+    func purge() { lock.withLock { parts = [:]; stills = [:]; total = 0 } }
 
     /// 回転を直した後の元の大きさ
     func size(_ id: UUID) -> (Double, Double)? {
@@ -64,6 +67,7 @@ final class Reel: @unchecked Sendable {
 
     /// wait がfalseなら、まだ読めていないときはnilを返して裏で読み始める
     func frame(_ l: Layer, _ cw: Double, _ ch: Double, wait: Bool) -> (Still, Double, Double)? {
+        if let o = l.object { return drawing(o, l, cw, ch) }
         guard var k = key(l, cw, ch), let (w, h) = size(l.media) else { return nil }
         for _ in 0..<4 {
             if !has(k) { if wait { load(k) } else { request(k); return nil } }
@@ -78,7 +82,18 @@ final class Reel: @unchecked Sendable {
         }
         return nil
     }
-    func prepare(_ l: Layer, _ cw: Double, _ ch: Double) { if let k = key(l, cw, ch), !has(k) { request(k) } }
+    /// 画像・文字・図形。一度作ったものは使い回す
+    private func drawing(_ o: VisualObject, _ l: Layer, _ cw: Double, _ ch: Double) -> (Still, Double, Double)? {
+        let k = Drawing.Key(o, l, cw, ch)
+        if let s: Still = lock.withLock({ clock += 1; stills[k]?.used = clock; return stills[k]?.still }) { return (s, Double(s.w), Double(s.h)) }
+        guard let s = Drawing.make(k, file: lock.withLock { files[l.media] }) else { return nil }
+        lock.withLock {
+            clock += 1; stills[k] = (s, clock)
+            while stills.count > 1, stills.values.reduce(0, { $0 + $1.still.size }) > limit / 3, let old = stills.filter({ $0.key != k }).min(by: { $0.value.used < $1.value.used }) { stills[old.key] = nil }
+        }
+        return (s, Double(s.w), Double(s.h))
+    }
+    func prepare(_ l: Layer, _ cw: Double, _ ch: Double) { if l.object != nil { return }; if let k = key(l, cw, ch), !has(k) { request(k) } }
     private func has(_ k: Key) -> Bool { lock.withLock { parts[k] != nil } }
     private func request(_ k: Key) {
         guard lock.withLock({ loading.count < 12 && loading.insert(k).inserted }) else { return }

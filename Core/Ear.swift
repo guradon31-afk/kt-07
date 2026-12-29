@@ -118,7 +118,8 @@ func listen(_ pcm: [Float], _ net: Listener, groups: [Int] = [], step: (Double, 
         net.begin(part, groups: groups)
         var input = [net.opening] + given
         for i in given.count..<2000 {
-            if i % 32 == 31 { try step((Double(c) + min(0.95, Double(i) / 600)) / Double(count), d.notes.count) }
+            // 音の多い区間でも、進み具合が止まって見えないようにする
+            if i % 8 == 7 { try step((Double(c) + 0.98 * (1 - exp(-Double(i) / 300))) / Double(count), d.notes.count) }
             let s = net.next(input)
             if s < 0 || s == Sign.end { break }
             d.feed(s); input = [s]

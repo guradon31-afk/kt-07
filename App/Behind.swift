@@ -21,12 +21,17 @@ final class Behind {
                 guard let self, self.ended == nil else { t.setTaskCompleted(success: self?.ended ?? true); return }
                 self.task = t
                 t.expirationHandler = { [weak self] in Task { @MainActor in self?.expire() } }
-                (t as? BGContinuedProcessingTask)?.progress.totalUnitCount = 1000
+                (t as? BGContinuedProcessingTask)?.progress.totalUnitCount = 1_000_000
                 self.show()
             }
         }
         // 届け出が通らなくても、アプリを開いている間の計算はそのまま進む
         if ok { try? BGTaskScheduler.shared.submit(BGContinuedProcessingTaskRequest(identifier: id, title: title, subtitle: "準備しています")) }
+    }
+    /// 止められた原因を調べるための記録
+    static func report(_ done: Double) -> String {
+        let heat = ["通常", "少し熱い", "熱い", "とても熱い"][min(3, ProcessInfo.processInfo.thermalState.rawValue)]
+        return "裏での処理をiOSに止められました（進み\(Int(done * 100))%・温度:\(heat)・空きメモリ\(MediaIO.freeMemory)MB\(ProcessInfo.processInfo.isLowPowerModeEnabled ? "・低電力モード" : "")）"
     }
     func update(_ v: Double, _ s: String) { share = max(share, min(1, v)); line = s; show() }
     func finish(_ ok: Bool, _ s: String) {
@@ -36,7 +41,7 @@ final class Behind {
     }
     private func show() {
         guard #available(iOS 26, *), let t = task as? BGContinuedProcessingTask else { return }
-        t.progress.completedUnitCount = Int64(share * 1000)
+        t.progress.completedUnitCount = Int64(share * 1_000_000)
         if t.subtitle != line { t.updateTitle(title, subtitle: line) }
     }
     private func expire() {

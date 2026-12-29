@@ -40,7 +40,7 @@ void shrink(const uint8_t *s, int ss, int step, int k, int w, int h, uint8_t *o,
 }
 
 /// 1面を描く。点は画素の中心、値は周りの4画素から混ぜる
-void plane(uint8_t *d, int dw, int dh, const uint8_t *s, int sw, int sh, const double *m, const double *b, const double *clip, double alpha, int from, int to) {
+void plane(uint8_t *d, int dw, int dh, const uint8_t *s, const uint8_t *al, int sw, int sh, const double *m, const double *b, const double *clip, double alpha, int from, int to) {
     const double gx = std::max(1e-9, std::hypot(m[0], m[1])), gy = std::max(1e-9, std::hypot(m[3], m[4]));     // 画面1画素あたりの移動量
     int x0 = std::max(0, int(std::floor(clip[0]))), x1 = std::min(dw, int(std::ceil(clip[2])));
     from = std::max(from, int(std::floor(clip[1]))); to = std::min(to, int(std::ceil(clip[3])));
@@ -56,13 +56,14 @@ void plane(uint8_t *d, int dw, int dh, const uint8_t *s, int sw, int sh, const d
         a = std::max(x0, std::min(x1, int(std::ceil(lo - 1e-9)))); z = std::max(a, std::min(x1, int(std::floor(hi + 1e-9))));
     };
     const int fx = int(std::lround(m[0] * 65536)), fy = int(std::lround(m[3] * 65536)), mx = (sw - 1) << 8, my = (sh - 1) << 8;
-    auto pick = [&](int64_t u, int64_t v) -> int {
+    auto from4 = [&](const uint8_t *s, int64_t u, int64_t v) -> int {
         int a = int(std::min<int64_t>(std::max<int64_t>(u >> 8, 0), mx)), c = int(std::min<int64_t>(std::max<int64_t>(v >> 8, 0), my));
         int i = a >> 8, j = c >> 8, p = a & 255, q = c & 255; const uint8_t *r = s + size_t(j) * sw + i;
         int right = i + 1 < sw, down = j + 1 < sh ? sw : 0;
         int t = r[0] * (256 - p) + r[right] * p, w = r[down] * (256 - p) + r[down + right] * p;
         return (t * (256 - q) + w * q + 32768) >> 16;
     };
+    auto pick = [&](int64_t u, int64_t v) { return from4(s, u, v); };
     for (int y = from; y < to; y++) {
         const double u0 = m[0] * 0.5 + m[1] * (y + 0.5) + m[2], v0 = m[3] * 0.5 + m[4] * (y + 0.5) + m[5];     // x=0の画素の中心
         int a, z, i0, i1; span(u0, v0, 0.5, a, z); if (a >= z) continue;
@@ -75,11 +76,12 @@ void plane(uint8_t *d, int dw, int dh, const uint8_t *s, int sw, int sh, const d
             double u = u0 + m[0] * x, v = v0 + m[3] * x;
             double cu = std::min(1.0, std::min(u - b[0], b[2] - u) / gx + 0.5), cv = std::min(1.0, std::min(v - b[1], b[3] - v) / gy + 0.5);
             if (cu <= 0 || cv <= 0) return;
-            int w = int(std::lround(cu * cv * A)); o[x] = uint8_t((o[x] * (256 - w) + pick(int64_t((u - 0.5) * 65536), int64_t((v - 0.5) * 65536)) * w + 128) >> 8);
+            int w = int(std::lround(cu * cv * A)); if (al) w = w * from4(al, int64_t((u - 0.5) * 65536), int64_t((v - 0.5) * 65536)) / 255; o[x] = uint8_t((o[x] * (256 - w) + pick(int64_t((u - 0.5) * 65536), int64_t((v - 0.5) * 65536)) * w + 128) >> 8);
         };
         for (int x = a; x < i0; x++) edge(x);
         int64_t u = std::llround((u0 + m[0] * i0 - 0.5) * 65536), v = std::llround((v0 + m[3] * i0 - 0.5) * 65536);
-        if (A >= 256) {
+        if (al) for (int x = i0; x < i1; x++, u += fx, v += fy) { int w = from4(al, u, v); if (!w) continue; w = w * A / 255; o[x] = uint8_t((o[x] * (256 - w) + pick(u, v) * w + 128) >> 8); }
+        else if (A >= 256) {
             if (fx == 65536 && fy == 0 && !(u & 65535) && !(v & 65535) && u >= 0 && (u >> 16) + (i1 - i0) <= sw && v >= 0 && (v >> 16) < sh) memcpy(o + i0, s + size_t(v >> 16) * sw + (u >> 16), size_t(i1 - i0));
             else for (int x = i0; x < i1; x++, u += fx, v += fy) o[x] = uint8_t(pick(u, v));
         } else for (int x = i0; x < i1; x++, u += fx, v += fy) o[x] = uint8_t((o[x] * (256 - A) + pick(u, v) * A + 128) >> 8);
@@ -98,11 +100,12 @@ void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const d
     if (opacity <= 0) return;
     int a = d.h / 2 * index / count, b = d.h / 2 * (index + 1) / count;
     opacity = std::min(1.0, opacity);
-    plane(d.y, d.w, d.h, s.y, s.w, s.h, m, box, clip, opacity, a * 2, b * 2);
+    plane(d.y, d.w, d.h, s.y, s.a, s.w, s.h, m, box, clip, opacity, a * 2, b * 2);
     // 色の面は座標がどれも半分になる
     double n[6] = {m[0], m[1], m[2] / 2, m[3], m[4], m[5] / 2}, bx[4], cl[4]; for (int i = 0; i < 4; i++) { bx[i] = box[i] / 2; cl[i] = clip[i] / 2; }
-    plane(d.u, d.w / 2, d.h / 2, s.u, s.w / 2, s.h / 2, n, bx, cl, opacity, a, b);
-    plane(d.v, d.w / 2, d.h / 2, s.v, s.w / 2, s.h / 2, n, bx, cl, opacity, a, b);
+    const uint8_t *ha = s.a ? s.a + size_t(s.w) * s.h : nullptr;
+    plane(d.u, d.w / 2, d.h / 2, s.u, ha, s.w / 2, s.h / 2, n, bx, cl, opacity, a, b);
+    plane(d.v, d.w / 2, d.h / 2, s.v, ha, s.w / 2, s.h / 2, n, bx, cl, opacity, a, b);
 }
 
 void kp_rgba(kp_image s, uint8_t *out, int stride) {
@@ -118,4 +121,24 @@ void kp_rgba(kp_image s, uint8_t *out, int stride) {
 void kp_nv12(kp_image s, uint8_t *y, int ys, uint8_t *uv, int uvs) {
     for (int i = 0; i < s.h; i++) memcpy(y + size_t(i) * ys, s.y + size_t(i) * s.w, size_t(s.w));
     for (int i = 0; i < s.h / 2; i++) { const uint8_t *u = s.u + size_t(i) * (s.w / 2), *v = s.v + size_t(i) * (s.w / 2); uint8_t *o = uv + size_t(i) * uvs; for (int x = 0; x < s.w / 2; x++) { o[2 * x] = u[x]; o[2 * x + 1] = v[x]; } }
+}
+
+void kp_alpha(const uint8_t *p, int stride, kp_image d) {
+    const int w = d.w, h = d.h, hw = w / 2; uint8_t *half = d.a + size_t(w) * h;
+    // 透明な所にも近くの色を入れておき、縁が黒ずまないようにする
+    auto luma = [](double r, double g, double b, double a) { return 16 + 219 * (0.2126 * r + 0.7152 * g + 0.0722 * b) / a; };
+    auto byte = [](double v) { return uint8_t(std::max(0.0, std::min(255.0, v + 0.5))); };
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        const uint8_t *q = p + size_t(y) * stride + x * 4; d.a[size_t(y) * w + x] = q[3];
+        double r = q[0], g = q[1], b = q[2], a = q[3];
+        if (q[3] < 255 && q[3] < 32) for (int j = std::max(0, y - 1); j <= std::min(h - 1, y + 1); j++) for (int i = std::max(0, x - 1); i <= std::min(w - 1, x + 1); i++) { const uint8_t *n = p + size_t(j) * stride + i * 4; r += n[0]; g += n[1]; b += n[2]; a += n[3]; }
+        d.y[size_t(y) * w + x] = a > 0 ? byte(luma(r, g, b, a)) : 16;
+    }
+    for (int y = 0; y < h / 2; y++) for (int x = 0; x < hw; x++) {
+        double r = 0, g = 0, b = 0, a = 0; int own = 0;
+        for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) { const uint8_t *n = p + size_t(y * 2 + j) * stride + (x * 2 + i) * 4; r += n[0]; g += n[1]; b += n[2]; a += n[3]; own += n[3]; }
+        if (own < 128) for (int j = std::max(0, y * 2 - 2); j < std::min(h, y * 2 + 4); j++) for (int i = std::max(0, x * 2 - 2); i < std::min(w, x * 2 + 4); i++) { const uint8_t *n = p + size_t(j) * stride + i * 4; r += n[0]; g += n[1]; b += n[2]; a += n[3]; }
+        size_t k = size_t(y) * hw + x; half[k] = uint8_t((own + 2) / 4);
+        if (a > 0) { double l = 0.2126 * r + 0.7152 * g + 0.0722 * b; d.u[k] = byte(128 + 224 * (b - l) / 1.8556 / a); d.v[k] = byte(128 + 224 * (r - l) / 1.5748 / a); } else d.u[k] = d.v[k] = 128;
+    }
 }

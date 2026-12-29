@@ -1,5 +1,7 @@
 import AVFoundation
 import UIKit
+import ImageIO
+import UniformTypeIdentifiers
 import os
 
 struct AppError: LocalizedError { var errorDescription: String?; init(_ s: String) { errorDescription = s } }
@@ -88,12 +90,30 @@ enum MediaIO {
         let file = UUID().uuidString + "." + ext, dest = dir.appendingPathComponent(file)
         try FileManager.default.copyItem(at: url, to: dest)
         do {
+            let name = url.deletingPathExtension().lastPathComponent
+            if UTType(filenameExtension: ext)?.conforms(to: .image) == true {
+                guard await size(dest, still: true) != nil else { throw AppError("画像を読めません") }
+                return Media(name: name, file: file, duration: 0, hasVideo: false, still: true)
+            }
             let asset = AVURLAsset(url: dest)
-            guard try await !asset.loadTracks(withMediaType: .audio).isEmpty else { throw AppError("音声が入っていません") }
+            let sound = try await !asset.loadTracks(withMediaType: .audio).isEmpty
             let video = try await !asset.loadTracks(withMediaType: .video).isEmpty
+            guard video || sound else { throw AppError("映像も音声も入っていません") }
             let sec = try await asset.load(.duration).seconds
-            return Media(name: url.deletingPathExtension().lastPathComponent, file: file, duration: sec, hasVideo: video)
+            return Media(name: url.deletingPathExtension().lastPathComponent, file: file, duration: sec, hasVideo: video, silent: !sound)
         } catch { try? FileManager.default.removeItem(at: dest); throw error }
+    }
+
+    /// 回転を直した後の大きさ
+    static func size(_ url: URL, still: Bool) async -> CGSize? {
+        if still {
+            guard let s = CGImageSourceCreateWithURL(url as CFURL, nil), let d = CGImageSourceCopyPropertiesAtIndex(s, 0, nil) as? [CFString: Any],
+                  let w = d[kCGImagePropertyPixelWidth] as? Double, let h = d[kCGImagePropertyPixelHeight] as? Double else { return nil }
+            return (d[kCGImagePropertyOrientation] as? Int ?? 1) >= 5 ? CGSize(width: h, height: w) : CGSize(width: w, height: h)
+        }
+        guard let t = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video).first, let (z, m) = try? await t.load(.naturalSize, .preferredTransform) else { return nil }
+        let r = CGRect(origin: .zero, size: z).applying(m)
+        return CGSize(width: abs(r.width), height: abs(r.height))
     }
 
     static func frame(_ url: URL, at t: Double) async -> UIImage? {

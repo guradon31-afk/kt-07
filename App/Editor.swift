@@ -92,7 +92,11 @@ final class Editor {
     var dir: URL { Files.dir(project.id) }
     var canUndo: Bool { !past.isEmpty }
     var canRedo: Bool { !future.isEmpty }
-    var length: Double { cache.stems.values.map { Double($0.stem.count) / sampleRate }.max() ?? 0 }
+    var length: Double {
+        let sound = cache.stems.values.map { Double($0.stem.count) / sampleRate }.max() ?? 0
+        let film = project.objects.map { $0.beat + $0.length }.max() ?? 0
+        return max(sound, project.seconds(film))
+    }
 
     /// すべての変更はここを通す。続けざまの変更（つまみ操作など）は1回分の取り消しにまとめる
     func edit(_ change: (inout Project) -> Void) {
@@ -254,6 +258,31 @@ final class Editor {
         return Clip(name: "素材\(project.clips.count + 1)", media: s.media, start: s.start, vowel: s.start, end: s.end)
     }
 
+    // MARK: レイヤーに置く映像
+
+    func object(_ id: UUID?) -> VisualObject? { project.objects.first { $0.id == id } }
+    func editObject(_ id: UUID, _ change: (inout VisualObject) -> Void) {
+        edit { p in
+            guard let i = p.objects.firstIndex(where: { $0.id == id }) else { return }
+            let old = p.objects[i].caption; change(&p.objects[i])
+            // 文字の中身や書体が変わったら、中心をそのままに枠を合わせ直す
+            if p.objects[i].kind == .text, p.objects[i].caption != old { Drawing.wrap(&p.objects[i], p.video) }
+        }
+    }
+    /// 再生位置の空いているレイヤーに置く
+    func put(_ o: VisualObject, seconds sec: Double) -> UUID {
+        var o = o; let at = player.seconds
+        o.beat = project.beat(at); o.length = project.beat(at + sec) - o.beat; o.layer = project.freeLayer(o.beat, o.beat + o.length)
+        edit { $0.objects.append(o) }
+        return o.id
+    }
+    func put(_ m: Media) async -> UUID {
+        var o = VisualObject(name: m.name, kind: m.still ? .image : .movie, media: m.id)
+        if let z = await MediaIO.size(dir.appendingPathComponent(m.file), still: m.still) { o.fit(z.width, z.height, project.video) }
+        o.video.fill = false; o.video.flip = .none
+        return put(o, seconds: m.still ? 3 : m.duration)
+    }
+
     // MARK: 時間範囲とループ
 
     func setRange(_ r: ClosedRange<Double>?) { range = r; if r == nil { looping = false }; updateLoop() }
@@ -334,7 +363,7 @@ final class Editor {
         editItems(ids) { i in if let g = gain[i.id] { i.take.volume = g } }
     }
     private func scanPeaks() {
-        for m in project.media where peaks[m.id] == nil && !scanning.contains(m.id) {
+        for m in project.media where !m.still && !m.silent && peaks[m.id] == nil && !scanning.contains(m.id) {
             scanning.insert(m.id)
             let url = dir.appendingPathComponent(m.file)
             Task {
@@ -346,7 +375,7 @@ final class Editor {
     private func refresh() {
         scanPeaks()
         updateLoop()
-        player.setGains(project.gains(), master: project.masterGain, fx: project.masterFX)
+        player.setGains(project.sounding.gains(), master: project.masterGain, fx: project.masterFX)
         job?.cancel()
         let p = project, old = cache
         job = Task {
@@ -355,13 +384,14 @@ final class Editor {
             do { try Files.save(p) } catch { message = "保存できませんでした: \(error.localizedDescription)" }
             busy = true
             do {
-                let next = try await Task.detachedValue { try await renderAll(p, old) }
+                let loud = p.sounding
+                let next = try await Task.detachedValue { try await renderAll(loud, old) }
                 if Task.isCancelled { return }
                 cache = next
-                let ids = p.tracks.map(\.id)
+                let ids = loud.tracks.map(\.id)
                 // 音量などだけの変更では再生を途切れさせない
-                if next.changed || ids != loaded { player.load(p.tracks.map { next.stems[$0.id]?.stem ?? Bank(Stem()) }); loaded = ids; player.prefetch() }
-                player.setGains(project.gains(), master: project.masterGain, fx: project.masterFX)
+                if next.changed || ids != loaded { player.load(loud.tracks.map { next.stems[$0.id]?.stem ?? Bank(Stem()) }); loaded = ids; player.prefetch() }
+                player.setGains(project.sounding.gains(), master: project.masterGain, fx: project.masterFX)
             } catch is CancellationError { return } catch { message = error.localizedDescription }
             busy = false
         }
@@ -396,7 +426,7 @@ final class Editor {
 
     func export() async -> URL? {
         busy = true; defer { busy = false }
-        let p = project, old = cache
+        let p = project.sounding, old = cache
         do {
             return try await Task.detachedValue {
                 let c = try await renderAll(p, old)

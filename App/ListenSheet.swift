@@ -44,6 +44,8 @@ final class Scribe {
     private(set) var project: UUID?
     private(set) var running = false
     private(set) var paused = false
+    private(set) var stopped: String?       // 最後に止められたときの様子
+    @ObservationIgnored private var lost = false
     @ObservationIgnored private var worked = 0.0          // 止まっていた時間を除いた作業時間
     @ObservationIgnored private var tick = Date.now
     @ObservationIgnored private var gate = Gate()
@@ -51,18 +53,24 @@ final class Scribe {
 
     /// 計算中のスレッドから見る、一時停止と中止の印
     final class Gate: @unchecked Sendable {
-        private let lock = NSCondition(); private var stopped = false, held = false
+        private let lock = NSCondition(); private var stopped = false, held = false, last = Date()
         func stop() { lock.withLock { stopped = true; lock.broadcast() } }
         func hold(_ on: Bool) { lock.withLock { held = on; lock.broadcast() } }
         /// 一時停止中はここで待つ。中止なら false
-        func pass() -> Bool { lock.withLock { while held && !stopped { lock.wait() }; return !stopped } }
+        func pass() -> Bool {
+            let go = lock.withLock { while held && !stopped { lock.wait() }; return !stopped }
+            // 裏ではCPUを使いすぎると止められるので、働いた時間の半分ほど休む
+            if go, !Front.active { Thread.sleep(forTimeInterval: min(0.15, max(0, Date().timeIntervalSince(last)) * 0.5)) }
+            last = Date()
+            return go
+        }
     }
 
     func use(_ m: EarMemo, project: UUID) { guard !running else { return }; memo = m; self.project = project }
 
     func start(_ url: URL, project: UUID, media: UUID, seconds: Double, kind: EarFiles.Kind?, groups: [Int], save: URL) {
         guard !running, let beatURL = Bundle.main.url(forResource: "beat", withExtension: "bin") else { return }
-        running = true; paused = false; error = nil; memo = nil; found = 0; self.project = project
+        running = true; paused = false; error = nil; memo = nil; found = 0; self.project = project; stopped = nil; lost = false
         let gate = Gate(); self.gate = gate
         if !Behind.available { UIApplication.shared.isIdleTimerDisabled = true }
         if kind != nil { hand() }
@@ -99,8 +107,14 @@ final class Scribe {
         }
     }
     func cancel() { gate.stop() }
-    /// 裏での続行を止められたら、途中までの結果を捨てずに待つ
-    private func hand() { behind = Behind("耳コピ") { [weak self] in guard let self, self.running else { return }; self.paused = true; self.gate.hold(true) } }
+    /// 裏での続行を止められたら、途中までの結果を捨てずに待つ。開いている間に止められたときは、そのまま続ける
+    private func hand() { behind = Behind("耳コピ") { [weak self] in
+        guard let self, self.running else { return }
+        self.stopped = Behind.report(self.done)
+        if Front.active { self.lost = true } else { self.paused = true; self.gate.hold(true) }
+    } }
+    /// アプリに戻ったら自動で続ける
+    func returned() { if paused { resume() } else if running, lost { hand() }; lost = false }
     func resume() { guard paused else { return }; paused = false; tick = .now; hand(); gate.hold(false) }
 
     private func enter(_ s: String) { stage = s; tick = .now }
@@ -137,7 +151,7 @@ struct ListenSheet: View {
     @State private var withSong = true
     @State private var made: MidiSong?
 
-    private var songs: [Media] { editor.project.media.filter { !$0.made } }
+    private var songs: [Media] { editor.project.media.filter(\.hasSound) }
     private var song: Media? { songs.first { $0.id == media } }
     private var seconds: Double { short ? min(30, song?.duration ?? 0) : song?.duration ?? 0 }
     private func memoURL(_ id: UUID) -> URL { editor.dir.appendingPathComponent("ear-\(id.uuidString).json") }
@@ -240,6 +254,7 @@ struct ListenSheet: View {
                 let _ = tl.date
                 HStack { Text(work.paused ? "ここまでの結果は残っています" : work.left); Spacer(); if work.found > 0 { Text("\(work.found)音") } }.font(.caption).foregroundStyle(.secondary)
             }
+            if let s = work.stopped { Text(s).font(.caption).foregroundStyle(.orange) }
             if work.paused { Button("続きから再開") { work.resume() } }
             Button("中止", role: .destructive) { work.cancel() }
         } footer: { Text(Behind.available ? "この画面を閉じて編集したり、ほかのアプリを使ったりしても続きます。進み具合はロック画面でも見られます。アプリ一覧からKiteを消すと止まります" : "画面を閉じても続きますが、ほかのアプリに切り替えると止まり、戻ると続きから進みます") }

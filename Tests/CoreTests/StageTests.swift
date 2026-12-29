@@ -90,16 +90,16 @@ final class StageTests: XCTestCase {
     }
     /// どんな位置・角度・大きさでも、範囲外を読み書きしない
     func testDrawFuzz() {
-        var g = SystemRandomNumberGenerator(); let src = gradient(34, 18), pad = 4096
+        var g = SystemRandomNumberGenerator(); let src = gradient(34, 18), pad = 4096, soft = Still(rgba: [UInt8](repeating: 90, count: 34 * 18 * 4), stride: 34 * 4, 34, 18)
         for _ in 0..<4000 {
             let w = 64, h = 36, raw = UnsafeMutablePointer<UInt8>.allocate(capacity: w * h * 3 / 2 + pad * 2); defer { raw.deallocate() }
             raw.initialize(repeating: 77, count: w * h * 3 / 2 + pad * 2)
-            let b = raw + pad, d = kp_image(y: b, u: b + w * h, v: b + w * h * 5 / 4, w: Int32(w), h: Int32(h))
+            let b = raw + pad, d = kp_image(y: b, u: b + w * h, v: b + w * h * 5 / 4, a: nil, w: Int32(w), h: Int32(h))
             func r(_ a: Double, _ b: Double) -> Double { .random(in: a...b, using: &g) }
             var l = layer(TrackVideo(x: r(-1, 1), y: r(-1, 1), w: r(0.01, 2), h: r(0.01, 2), fill: .random(), zoom: r(0.1, 4), panX: r(-1, 1), panY: r(-1, 1)))
             l.scale = r(0.01, 5); l.turn = [0, 90, r(-360, 360)].randomElement()!; l.dx = r(-2, 2); l.flipX = .random(); l.flipY = .random()
             guard let k = l.place(34, 18, 64, 36) else { continue }
-            kp_draw(d, src.image, k.m, k.box, [r(-9, 30), r(-9, 30), r(20, 90), r(20, 90)], r(0, 1), 0, 1)
+            kp_draw(d, Bool.random() ? src.image : soft.image, k.m, k.box, [r(-9, 30), r(-9, 30), r(20, 90), r(20, 90)], r(0, 1), 0, 1)
             for i in 0..<pad { if raw[i] != 77 || raw[pad + w * h * 3 / 2 + i] != 77 { XCTFail("範囲外"); return } }
         }
     }
@@ -124,6 +124,44 @@ final class StageTests: XCTestCase {
         let a = gradient(1920, 1080), o = Still(1920, 1080); var l = layer(TrackVideo()); l.scale = 1.1; l.turn = 3
         let t = Date(); for _ in 0..<10 { o.draw([l], threads: 1) { _ in (a, 1920, 1080) } }
         print("PERF 1080pを1枚重ねる: \(Date().timeIntervalSince(t) * 100)ms（1CPU）")
+    }
+    func testObjects() throws {
+        var p = sample(); let m = p.media[0]
+        var o = VisualObject(kind: .movie, layer: 2, beat: 2, length: 4, media: m.id, offset: 3, speed: 2); o.fit(1000, 1000, p.video)
+        XCTAssertEqual(o.video.h, 1); XCTAssertEqual(o.video.w, 0.5625, accuracy: 1e-9); XCTAssertEqual(o.video.x, 0.21875, accuracy: 1e-9)
+        var t = VisualObject(kind: .text, layer: 1, beat: 0, length: 4); t.leave.on = true; t.leave.seconds = 0.5; t.leave.ease.kind = .linear
+        p.objects = [o, t]
+        var s = Stage(p), l = s.layers(1.5)                      // トラックの映像 → 文字 → 動画 の順に手前
+        XCTAssertEqual(l.count, 3); XCTAssertEqual(l[1].object?.kind, .text); XCTAssertEqual(l[2].time, 4, accuracy: 1e-9); XCTAssertNil(l[2].object)
+        XCTAssertEqual(s.layers(1.75)[1].opacity, 0.5, accuracy: 1e-9); XCTAssertEqual(s.layers(2.5).count, 2)
+        // 音のトラックがなくても作れる
+        p.tracks = []; s = Stage(p); XCTAssertEqual(s.length, 3); XCTAssertEqual(s.layers(0.5).count, 1)
+        // 動画の音は見えないトラックになる
+        let q = p.sounding; XCTAssertEqual(q.tracks.count, 1); XCTAssertEqual(q.tracks[0].items[0].take.offset, 3); XCTAssertEqual(q.tracks[0].items[0].take.rate, 2); XCTAssertEqual(q.gains().count, 1)
+        p.media[0].silent = true; XCTAssertTrue(p.sounding.tracks.isEmpty); p.media[0].silent = false
+        XCTAssertEqual(p.freeLayer(4, 5), 1); XCTAssertEqual(p.freeLayer(3, 5), 3)
+        // 分けても見た目は変わらない
+        o.travel = Travel(on: true, x: 0.4, y: -0.2, scale: 2, turn: 90, opacity: 0.5); o.video.opacity = 0.8; p.objects = [o]
+        let a = Stage(p); let (x, y) = try XCTUnwrap(p.split(o, at: 3.5)); p.objects = [x, y]; let b = Stage(p)
+        for t in stride(from: 1.01, to: 3, by: 0.13) {
+            let u = a.layers(t)[0], v = b.layers(t)[0]; l = [u, v]
+            XCTAssertEqual(u.time, v.time, accuracy: 1e-6); XCTAssertEqual(u.opacity, v.opacity, accuracy: 0.03); XCTAssertEqual(u.turn, v.turn, accuracy: 1e-6)
+            let f = u.place(1000, 1000, 1920, 1080)!, g = v.place(1000, 1000, 1920, 1080)!
+            if t < 1.75 || t > 2.99 { for i in [2, 5] { XCTAssertEqual(f.m[i], g.m[i], accuracy: 1) } }
+        }
+        XCTAssertNil(p.split(o, at: 2)); XCTAssertEqual(try decodeProject(JSONEncoder().encode(p)), p)
+        o.reverse = true; o.loop = true; XCTAssertEqual(p.cue(o)!.source(1.5), 56, accuracy: 1e-9)
+    }
+    /// 透明な画像を重ねても、縁が黒ずまない
+    func testAlpha() {
+        let w = 64, h = 64; var px = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h { for x in 0..<w { let d = hypot(Double(x) - 31.5, Double(y) - 31.5), a = max(0, min(1, 20 - d)); for c in 0..<4 { px[(y * w + x) * 4 + c] = UInt8(a * 255) } } }
+        let s = Still(rgba: px, stride: w * 4, w, h), o = Still(160, 160); var v = VideoSettings(); v.red = 1; v.green = 1; v.blue = 1; o.fill(v)
+        var l = layer(TrackVideo(fill: false)); l.object = VisualObject(kind: .image); XCTAssertFalse(l.covers)
+        o.draw([l]) { _ in (s, 64, 64) }
+        XCTAssertGreaterThan((0..<(160 * 160)).map { o.bytes[$0] }.min()!, 230)        // 白地に白い丸なので、暗い所が出ない
+        v = VideoSettings(); o.fill(v); l.opacity = 0.5; o.draw([l]) { _ in (s, 64, 64) }
+        XCTAssertEqual(Int(o.bytes[80 * 160 + 80]), 125, accuracy: 3); XCTAssertEqual(o.bytes[3 * 160 + 3], 16)
     }
     func testOldProjectGetsVideo() throws {
         let p = sample(); var d = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]

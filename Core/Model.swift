@@ -20,6 +20,9 @@ struct Media: Codable, Equatable, Identifiable {
     var duration: Double
     var hasVideo: Bool
     var made = false            // 加工で作った音（一覧には出さない）
+    var still = false           // 画像
+    var silent = false          // 音が入っていない
+    var hasSound: Bool { !made && !still && !silent }
 }
 
 struct Clip: Codable, Hashable, Identifiable {
@@ -114,6 +117,7 @@ struct Project: Codable, Equatable, Identifiable {
     var overlap = Overlap.crossfade
     var timebase = Timebase.position
     var video = VideoSettings()
+    var objects: [VisualObject] = []    // レイヤーに置いた映像・画像・文字
 
     func seconds(_ beat: Double) -> Double {
         var t = 0.0

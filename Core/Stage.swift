@@ -180,13 +180,20 @@ struct Cue: Equatable {
 struct Layer: Equatable {
     var track: UUID, media: UUID, time: Double
     var video: TrackVideo
+    var object: VisualObject?       // 画像・文字・図形のとき
     var flipX = false, flipY = false
     var scale = 1.0, dx = 0.0, dy = 0.0, turn = 0.0, opacity = 1.0
 
     /// 画面全体を隙間なく覆っているか
     var covers: Bool {
         let v = video, e = 1e-6
-        return v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
+        return object == nil && v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
+    }
+
+    /// 決めた動きを、割合 k だけかける
+    mutating func shift(_ m: Motion, _ k: Double) {
+        scale *= max(0.01, 1 + (m.scale - 1) * k); dx += m.x * k; dy += m.y * k; turn += m.turn * k
+        opacity *= max(0, min(1, 1 + (m.opacity - 1) * k))
     }
 
     /// 画面の点を元の映像の点に移す式（x' = m0·x + m1·y + m2, y' = m3·x + m4·y + m5）と、映像のうち使う範囲
@@ -272,7 +279,7 @@ extension Project {
 
 /// 描画用にまとめた台本。作ってからは変わらないので、裏の計算でも使える
 struct Stage {
-    struct Row { var id: UUID; var video: TrackVideo; var cues: [Cue] }
+    struct Row { var id: UUID; var video: TrackVideo; var cues: [Cue]; var object: VisualObject? }
     var rows: [Row] = []
     var settings: VideoSettings
     var length: Double          // 最後の音が終わる時刻
@@ -284,6 +291,7 @@ struct Stage {
             let c = p.cues(t)
             if !c.isEmpty { rows.append(Row(id: t.id, video: t.video, cues: c)) }
         }
+        for o in p.objects { if let c = p.cue(o) { var v = o.video; v.order = o.layer; rows.append(Row(id: o.id, video: v, cues: [c], object: o)) } }
         rows = rows.enumerated().sorted { ($0.element.video.order, $0.offset) < ($1.element.video.order, $1.offset) }.map(\.element)
         length = rows.flatMap(\.cues).map(\.note).max() ?? 0
     }
@@ -307,10 +315,17 @@ struct Stage {
             (l.flipX, l.flipY) = r.video.flip.at(c.index)
             l.opacity = r.video.opacity
             let m = r.video.motion
-            if m.on, m.seconds > 0, t - c.start < m.seconds {
-                let left = 1 - m.ease.at((t - c.start) / m.seconds)
-                l.scale = max(0.01, 1 + (m.scale - 1) * left); l.dx = m.x * left; l.dy = m.y * left; l.turn = m.turn * left
-                l.opacity *= max(0, min(1, 1 + (m.opacity - 1) * left))
+            if m.on, m.seconds > 0, t - c.start < m.seconds { l.shift(m, 1 - m.ease.at((t - c.start) / m.seconds)) }
+            if let o = r.object {
+                l.flipX = o.flipX; l.flipY = o.flipY; l.turn += o.turn
+                if o.kind != .movie { l.object = o }
+                if o.leave.on, o.leave.seconds > 0, c.end - t < o.leave.seconds { l.shift(o.leave, o.leave.ease.at(1 - (c.end - t) / o.leave.seconds)) }
+                let g = o.travel
+                if g.on {
+                    let e = g.ease.at((t - c.start) / (c.end - c.start))
+                    if r.video.w > 0, r.video.h > 0 { l.dx += g.x * e / r.video.w; l.dy += g.y * e / r.video.h }
+                    l.scale *= max(0.01, 1 + (g.scale - 1) * e); l.turn += g.turn * e; l.opacity *= max(0, min(1, 1 + (g.opacity - 1) * e))
+                }
             }
             return l.opacity > 0.002 ? l : nil
         }

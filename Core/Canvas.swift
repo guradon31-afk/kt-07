@@ -7,10 +7,19 @@ import Net
 final class Still {
     let w: Int, h: Int
     let bytes: UnsafeMutablePointer<UInt8>
-    var size: Int { w * h * 3 / 2 }
+    var size: Int { w * h * 3 / 2 + (clear == nil ? 0 : w * h * 5 / 4) }
     init(_ w: Int, _ h: Int) { self.w = w & ~1; self.h = h & ~1; bytes = .allocate(capacity: max(6, self.w * self.h * 3 / 2)) }
-    deinit { bytes.deallocate() }
-    var image: kp_image { kp_image(y: bytes, u: bytes + w * h, v: bytes + w * h * 5 / 4, w: Int32(w), h: Int32(h)) }
+    deinit { bytes.deallocate(); clear?.deallocate() }
+    /// 透明度。元の大きさのものと、色の面に合わせた縦横半分のもの
+    private(set) var clear: UnsafeMutablePointer<UInt8>?
+    var image: kp_image { kp_image(y: bytes, u: bytes + w * h, v: bytes + w * h * 5 / 4, a: clear, w: Int32(w), h: Int32(h)) }
+
+    /// 透明度つきの画像から作る（RGBA、色には透明度を掛けてあるもの）
+    convenience init(rgba: UnsafePointer<UInt8>, stride: Int, _ w: Int, _ h: Int) {
+        self.init(w, h)
+        clear = .allocate(capacity: max(6, self.w * self.h * 5 / 4))
+        kp_alpha(rgba, Int32(stride), image)
+    }
 
     func fill(_ s: VideoSettings) {
         let r = s.red, g = s.green, b = s.blue, y = 0.2126 * r + 0.7152 * g + 0.0722 * b

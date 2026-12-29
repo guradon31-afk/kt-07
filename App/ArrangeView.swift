@@ -84,7 +84,7 @@ struct ArrangeView: View {
             Button("見出しの幅", systemImage: "sidebar.left") { wide.toggle() }.foregroundStyle(wide ? Color.accentColor : Color.secondary)
             Menu {
                 Section("切り出した素材") { ForEach(editor.project.clips) { c in Button(c.name) { editor.place(clip: c) } } }
-                Section("読み込み済みのファイル") { ForEach(editor.project.media.filter { !$0.made }) { m in Button(m.name) { editor.place(media: m) } } }
+                Section("読み込み済みのファイル") { ForEach(editor.project.media.filter(\.hasSound)) { m in Button(m.name) { editor.place(media: m) } } }
                 Button("新しいファイルを選ぶ") { files = true }
             } label: { Label("追加", systemImage: "plus").labelStyle(.titleAndIcon) }
             Spacer()

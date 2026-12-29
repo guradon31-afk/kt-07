@@ -141,6 +141,8 @@ final class Filmer {
     private(set) var running = false
     private(set) var paused = false
     private(set) var stage = ""
+    private(set) var stopped: String?
+    @ObservationIgnored private var lost = false
     private(set) var done = 0.0
     private(set) var speed = 0.0            // 1秒あたりのコマ数
     private(set) var result: URL?
@@ -155,14 +157,14 @@ final class Filmer {
         guard !running else { return }
         if Scribe.shared.running { error = "耳コピが終わってから書き出してください"; return }
         let p = editor.project, dir = editor.dir, s = p.video, gate = Scribe.Gate()
-        self.gate = gate; running = true; paused = false; error = nil; result = nil; done = 0; speed = 0; project = p.id
+        self.gate = gate; running = true; paused = false; error = nil; result = nil; stopped = nil; lost = false; done = 0; speed = 0; project = p.id
         if editor.playing { editor.toggle() }
         if !Behind.available { UIApplication.shared.isIdleTimerDisabled = true }
         hand(); stage = "音を作っています"
         Task {
             var note = "中止しました", ok = false
             do {
-                let wav = p.tracks.isEmpty ? nil : await editor.export()
+                let wav = p.sounding.tracks.isEmpty ? nil : await editor.export()
                 if wav == nil, let m = editor.message { editor.message = nil; if m != "鳴っているトラックがありません" { throw AppError(m) } }
                 stage = "映像を作っています"
                 let report: @Sendable (Double, Double) -> Void = { v, f in Task { @MainActor in self.move(gate, v, f) } }
@@ -174,7 +176,12 @@ final class Filmer {
         }
     }
     func cancel() { gate.stop() }
-    private func hand() { behind = Behind("動画の書き出し") { [weak self] in guard let self, self.running else { return }; self.paused = true; self.gate.hold(true) } }
+    private func hand() { behind = Behind("動画の書き出し") { [weak self] in
+        guard let self, self.running else { return }
+        self.stopped = Behind.report(self.done)
+        if Front.active { self.lost = true } else { self.paused = true; self.gate.hold(true) }
+    } }
+    func returned() { if paused { resume() } else if running, lost { hand() }; lost = false }
     func resume() { guard paused else { return }; paused = false; hand(); gate.hold(false) }
     private func move(_ g: Scribe.Gate, _ v: Double, _ f: Double) {
         guard running, g === gate else { return }
@@ -186,7 +193,7 @@ private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, wav: URL?, gate:
     let scene = Stage(p), c = s.encoding
     let sound = try wav.map { try aac($0, kbps: c.audio) }
     let length = max(scene.length, Double(sound?.samples ?? 0) / sampleRate)
-    guard !scene.rows.isEmpty else { throw AppError("映像のあるトラックがありません") }
+    guard !scene.rows.isEmpty else { throw AppError("映すものがありません") }
     guard length > 0, length < 3600 else { throw AppError("長さが0か、1時間を超えています") }
     let frames = max(1, Int((length * Double(s.fps)).rounded(.up)))
     let reel = Reel(limitMB: max(200, min(800, MediaIO.freeMemory / 3)), fps: s.fps)
@@ -221,7 +228,7 @@ private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, wav: URL?, gate:
                 try press.add(canvas, f, take)
             }
             made += 1
-            if made % 5 == 0 { report(Double(made) / Double(frames * passes.count), Double(made) / max(0.1, Date().timeIntervalSince(began))) }
+            if made % 2 == 0 { report(Double(made) / Double(frames * passes.count), Double(made) / max(0.1, Date().timeIntervalSince(began))) }
         }
         try press.finish(take)
         if !gate.pass() { throw CancellationError() }
