@@ -7,6 +7,7 @@ struct ItemSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var unit = 0
     @State private var files = false
+    @State private var choosing = false
     @State private var renaming = false
     @State private var newName = ""
 
@@ -40,6 +41,7 @@ struct ItemSheet: View {
             .navigationTitle(items.count > 1 ? "\(items.count)個のアイテム" : "アイテムのプロパティ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完了") { dismiss() } }
+            .sheet(isPresented: $choosing) { ClipPicker(editor: editor, title: "素材を選ぶ", verb: "これにする") { assign(clip: $0, media: nil) } }
             .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .audio]) { r in
                 guard case .success(let u) = r else { return }
                 Task { if let m = await editor.addMedia(u) { assign(clip: nil, media: m) } }
@@ -77,7 +79,7 @@ struct ItemSheet: View {
         return Section("テイクのメディアソース") {
             LabeledContent("今のソース", value: clip?.name ?? media?.name ?? "空のアイテム")
             if let r = project.region(t) { LabeledContent("長さ", value: String(format: "%.3f秒", r.length)) }
-            Menu("切り出した素材から選ぶ") { clipButtons(project) { assign(clip: $0, media: nil) } }
+            Button("切り出した素材から選ぶ") { choosing = true }
                 .disabled(project.clips.isEmpty)
             Menu("読み込み済みのファイルから選ぶ") { ForEach(project.media.filter(\.hasSound)) { m in Button(m.name) { assign(clip: nil, media: m) } } }
                 .disabled(project.media.isEmpty)

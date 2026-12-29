@@ -13,20 +13,24 @@ struct EarSource {
     /// 元のファイルをそのまま読めばよい形か
     var plain: (url: URL, from: Double)? {
         let t = item.take
-        guard t.rate == 1, t.pitch == 0, !item.loop, !t.reverse, !t.section, t.channels == .normal, t.formant == 0, t.offset >= 0, let r = project.region(t), t.offset + seconds <= r.length + 0.05, let m = project.media.first(where: { $0.id == r.media }) else { return nil }
+        guard t.rate == 1, t.pitch == 0, !item.loop, !t.reverse, !t.section, t.channels == .normal, t.formant == 0, !(t.flatten && t.method.solo), t.offset >= 0, let r = project.region(t), t.offset + seconds <= r.length + 0.05, let m = project.media.first(where: { $0.id == r.media }) else { return nil }
         return (dir.appendingPathComponent(m.file), r.start + t.offset)
+    }
+    /// 聞こえるとおりの音（音量・フェード・効果は除く）
+    func wave() async throws -> Stem {
+        var p = project, i = item, cache = ItemCache()
+        let sec = seconds; p.tempo = [TempoEvent(beat: 0, bpm: 60)]
+        i.beat = 0; i.length = sec; i.mute = false; i.volume = 0; i.take.volume = 0; i.take.pan = 0; i.take.invert = false; i.fx = nil; i.fadeIn = Fade(length: 0); i.fadeOut = Fade(length: 0)
+        var t = Track(name: "", mode: .items); t.items = [i]
+        return try await renderItems(t, p, &cache) { id, a, b in
+            guard let m = p.media.first(where: { $0.id == id }) else { throw AppError("元のファイルがありません") }
+            return try await MediaIO.decode(dir.appendingPathComponent(m.file), from: a, to: b)
+        }
     }
     func mono(_ rate: Double) async throws -> [Float] {
         if let p = plain { return try await MediaIO.mono(p.url, rate: rate, from: p.from, seconds: seconds) }
         // 速さや音程を変えてあるものは、その音を作ってから読む
-        var p = project, i = item, cache = ItemCache()
-        let sec = seconds; p.tempo = [TempoEvent(beat: 0, bpm: 60)]
-        i.beat = 0; i.length = sec; i.mute = false; i.volume = 0; i.take.volume = 0; i.fx = nil; i.fadeIn = Fade(length: 0); i.fadeOut = Fade(length: 0)
-        var t = Track(name: "", mode: .items); t.items = [i]
-        let s = try await renderItems(t, p, &cache) { id, a, b in
-            guard let m = p.media.first(where: { $0.id == id }) else { throw AppError("元のファイルがありません") }
-            return try await MediaIO.decode(dir.appendingPathComponent(m.file), from: a, to: b)
-        }
+        let s = try await wave(), sec = seconds
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("ear-\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: url) }
         let w = try WavWriter(url, frames: s.l.count)

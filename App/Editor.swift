@@ -179,7 +179,7 @@ final class Editor {
     private func put(_ c: Clip, _ p: inout Project) {
         p.replaceClip(c)
         // もう使っていない加工済みの音を一覧から外す（ファイルは次に開いたとき消す）
-        let used = Set(p.clips.map(\.media)).union(p.tracks.flatMap(\.items).flatMap(\.takes).compactMap(\.media))
+        let used = p.usedMedia
         p.media.removeAll { $0.made && !used.contains($0.id) }
     }
     /// 取り消し履歴が空のとき（開いた直後）だけ、使われていない加工済みファイルを消す

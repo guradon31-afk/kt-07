@@ -26,6 +26,8 @@ struct ArrangeView: View {
     @State private var noteShift = 0.0       // 範囲の中の音符を動かしている量（拍）
     @State private var asking: EarAsk?
     @State private var library = false
+    @State private var choosing = false
+    @State private var voice: VoiceDraft?
     @State private var box: CGRect?
     @State private var sheet: Sheet?
     @State private var cutting: Clip?
@@ -74,6 +76,13 @@ struct ArrangeView: View {
         .sheet(item: $sheet) { s in ItemSheet(editor: editor, ids: s.ids) }
         .sheet(item: $asking) { a in ListenSheet(editor: editor, job: a.job, item: a.item) }
         .sheet(isPresented: $library) { LibraryView(editor: editor) }
+        .sheet(isPresented: $choosing) {
+            ClipPicker(editor: editor, title: "素材を選ぶ", verb: "ここに置く", stay: true) { c in
+                editor.place(clip: c)
+                if let i = editor.pickedItems.first { editor.seek(editor.project.seconds(i.beat + i.length)) }
+            }
+        }
+        .fullScreenCover(item: $voice) { d in ItemVoiceEditor(editor: editor, draft: d) }
         .sheet(item: $cutting) { c in ClipEditor(editor: editor, clip: c) }
         .sheet(item: $settings) { t in TrackSettings(editor: editor, id: t.id) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
@@ -92,7 +101,10 @@ struct ArrangeView: View {
                     Button("音声トラック", systemImage: "waveform") { editor.newTrack(audio: true) }
                     Button("MIDIトラック（シンセ）", systemImage: "pianokeys") { editor.newTrack(audio: false) }
                 }
-                Section("切り出した素材") { clipButtons(editor.project) { editor.place(clip: $0) }; Button("ライブラリから取り出す", systemImage: "books.vertical") { library = true } }
+                Section {
+                    Button("素材を聞いて選ぶ", systemImage: "waveform.badge.magnifyingglass") { choosing = true }
+                    Button("ライブラリから取り出す", systemImage: "books.vertical") { library = true }
+                }
                 Section("読み込み済みのファイル") { ForEach(editor.project.media.filter(\.hasSound)) { m in Button(m.name) { editor.place(media: m) } } }
                 Button("新しいファイルを選ぶ") { files = true }
             } label: { Label("追加", systemImage: "plus").labelStyle(.titleAndIcon) }
@@ -195,6 +207,7 @@ struct ArrangeView: View {
                     }
                     Button("選んだものの長さを範囲にする", systemImage: "arrow.left.and.right") { editor.rangeFromPicked() }
                 }
+                act("声の加工", "waveform.and.mic", editor.picked.count == 1) { if let id = editor.picked.first { Task { voice = await editor.voiceDraft(id) } } }
                 act("複製", "plus.square.on.square", !editor.picked.isEmpty) { editor.duplicatePicked() }
                 act("削除", "trash", !editor.picked.isEmpty) { editor.deletePicked() }
                 more("調べる", "ear") {
@@ -259,6 +272,7 @@ struct ArrangeView: View {
                 Button("削った範囲を戻す") { editor.restorePicked(wholeFile: false) }
                 Button("元のファイル全体に戻す") { editor.restorePicked(wholeFile: true) }
                 Button("伸縮を戻す（等速）") { editor.resetSpeedPicked() }
+                if items.contains(where: { $0.keep != nil }) { Button("声の加工をやめて元に戻す") { editor.unvoicePicked() } }
             } label: { Label("復元", systemImage: "arrow.left.and.right").labelStyle(.titleOnly).font(.caption.bold()).frame(width: 44, height: 30) }
     }
     private func step(_ s: String, _ d: Double) -> some View {
@@ -558,7 +572,7 @@ struct ArrangeView: View {
             inner.clip(to: Path(r))
             let pitch = i.take.pitch == 0 ? "" : String(format: " %+g", i.take.pitch)
             let rate = abs(i.take.rate - 1) < 0.0005 ? "" : String(format: " ×%.2f", i.take.rate)
-            let mark = (i.lock ? "🔒" : "") + (i.sung?.weak == true ? "⚠️" : "")
+            let mark = (i.lock ? "🔒" : "") + (i.keep != nil ? "🎤" : "") + (i.sung?.weak == true ? "⚠️" : "")
             let name = mark + (i.isEmpty ? "空" : "") + (i.isEmpty && i.sung == nil ? "" : i.take.name) + pitch + rate
             inner.draw(Text(name).font(.system(size: 10)).foregroundStyle(.white), at: CGPoint(x: max(Double(r.minX), head) + 4, y: Double(r.minY) + 8), anchor: .leading)
         }

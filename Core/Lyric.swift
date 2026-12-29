@@ -49,6 +49,7 @@ struct Sung: Codable, Hashable {
     var hold = false            // 「ー」。母音の途中から鳴らす
     var hand = false            // 手で選び直した
     var weak = false            // 弱い、代用、または音がない
+    var span: Double?           // 並べたときの、もとの文字の長さ（秒）
 }
 struct SingOptions: Equatable {
     var folder: String?         // 使う素材のフォルダ。nilなら全部
@@ -177,11 +178,18 @@ extension Project {
         }
         let power = strengths(); var used: [String: Int] = [:], missing: [String] = [], items: [Item] = [], known: [String: [Candidate]] = [:], last: Clip?
         for c in cells {
-            var g = c.g
+            var g = c.g; g.span = c.e - c.s
             let was = old?.items.first { $0.sung?.note == g.note && $0.sung?.part == g.part && $0.sung?.kana == g.kana && $0.sung?.hold == g.hold }
             var pick: Clip?
+            // 声を手で加工した音は、高さと長さが同じならそのまま使う
+            if let w = was, w.keep != nil, abs((w.sung?.pitch ?? 0) - g.pitch) < 0.01, abs((w.sung?.span ?? seconds(w.beat + w.length) - seconds(w.beat) - w.snapOffset) - (c.e - c.s)) < 0.03 {
+                var i = w; i.beat = beat(Swift.max(0, c.s - w.snapOffset)); i.length = beat(seconds(i.beat) + seconds(w.beat + w.length) - seconds(w.beat)) - i.beat
+                if !g.hold { last = clips.first { $0.id == w.keep!.before.clip } }
+                if let p = items.indices.last, seconds(items[p].beat + items[p].length) > seconds(i.beat) + 0.015 { items[p].length = Swift.max(0.001, beat(seconds(i.beat) + 0.015) - items[p].beat) }
+                i.sung?.span = g.span; items.append(i); continue
+            }
             let list = known[g.kana] ?? candidates(g.kana, power, folder: o.folder); known[g.kana] = list
-            if let w = was, w.sung?.hand == true, let k = clips.first(where: { $0.id == w.take.clip }) { pick = k; g.hand = true; g.weak = false }
+            if let w = was, w.sung?.hand == true, let k = clips.first(where: { $0.id == (w.keep?.before ?? w.take).clip }) { pick = k; g.hand = true; g.weak = false }
             else if g.hold, let l = last { pick = l; g.weak = (power[l.id] ?? 0) < Self.weakLine }
             else {
                 let same = list.filter { $0.far == 0 }

@@ -172,6 +172,7 @@ struct Item: Codable, Hashable, Identifiable {
     var volume = 0.0
     var fx: Effects?            // このアイテムだけの効果
     var sung: Sung?             // 歌詞から並べたもの
+    var voice: VoiceKeep?       // 声を加工した控え
 
     var take: Take {
         get { takes[min(max(0, active), takes.count - 1)] }

@@ -5,6 +5,9 @@ struct VoiceEditor: View {
     let editor: Editor
     let url: URL
     @Binding var clip: Clip
+    let guides: [Guide]
+    @State private var guide: UUID?
+    @State private var octave = 0
     @Environment(\.dismiss) private var dismiss
 
     private enum Page: Int { case time, pitch, gain, formant }
@@ -38,12 +41,15 @@ struct VoiceEditor: View {
     @State private var asking = false
     @State private var error: String?
 
-    init(editor: Editor, url: URL, clip: Binding<Clip>) {
-        self.editor = editor; self.url = url; _clip = clip
+    init(editor: Editor, url: URL, clip: Binding<Clip>, guides: [Guide] = []) {
+        self.editor = editor; self.url = url; _clip = clip; self.guides = guides
+        _guide = State(initialValue: guides.first?.id); _page = State(initialValue: guides.isEmpty ? .time : .pitch)
         let c = clip.wrappedValue
         _edit = State(initialValue: c.edit?.fitted(start: c.start, end: c.end) ?? VoiceEdit(start: c.start, end: c.end))
     }
 
+    /// お手本のMIDI（オクターブの調整を入れたもの）
+    private var model: [SentNote] { (guides.first { $0.id == guide }?.notes ?? []).map { SentNote(start: $0.start, end: $0.end, pitch: $0.pitch + Double(octave * 12)) } }
     private var f0: [Double] { edit.fill ? track.filled().f0 : track.f0 }
 
     var body: some View {
@@ -111,7 +117,7 @@ struct VoiceEditor: View {
     private var hint: String {
         switch page {
         case .time: return "右端をドラッグで伸縮。タップで緑の線を置き「点を追加」。ピンクの点を動かすと、その両側だけが伸び縮みします"
-        case .pitch: return "オレンジ＝元の音程、黄色＝変えた音程。直線で横になぞると平らになります。2本指で拡大"
+        case .pitch: return "オレンジ＝元の音程、黄色＝変えた音程" + (model.isEmpty ? "" : "、水色＝お手本のMIDI") + "。直線で横になぞると平らになります。2本指で拡大"
         case .gain: return "なぞった高さが音量の増減（dB）になります"
         case .formant: return "上げると幼い声、下げると太い声になります"
         }
@@ -129,6 +135,14 @@ struct VoiceEditor: View {
                     Button("2倍") { change { $0.setLength($0.outLength * 2) } }
                     Button("時間を元に戻す") { change { $0.warp = [WarpPoint(src: $0.length, out: $0.length)] }; picked = nil }
                 case .pitch:
+                    if !guides.isEmpty {
+                        Button("MIDIに合わせる", systemImage: "pianokeys") { let m = model; change { $0.follow(m) }; aim() }.disabled(model.isEmpty)
+                        Menu("お手本") {
+                            Picker("お手本のMIDI", selection: $guide) { Text("なし").tag(UUID?.none); ForEach(guides) { g in Text(g.name).tag(UUID?.some(g.id)) } }
+                            Button("お手本を1オクターブ上げる") { octave += 1; aim() }
+                            Button("お手本を1オクターブ下げる") { octave -= 1; aim() }
+                        }
+                    }
                     Button("平らにする") { flatten() }
                     Button("揺れを半分") { change { $0.reduceWobble(f0, keep: 0.5) } }
                     Menu("ハモリ") {
@@ -196,10 +210,16 @@ struct VoiceEditor: View {
             }
             source = s; track = t
             span = edit.outLength * 1.08
-            let v = edit.current(t.f0).filter { $0 > 0 }
-            if let lo = v.min(), let hi = v.max() { low = (lo + hi) / 2 - max(8, (hi - lo) / 2 + 3); tall = max(16, hi - lo + 6) }
+            aim()
             await rebuild()
         } catch { self.error = error.localizedDescription }
+    }
+    /// 声とお手本の両方が見える高さにする
+    private func aim() {
+        let v = edit.current(track.f0).filter { $0 > 0 }.sorted(); var all = v.isEmpty ? [] : [v[v.count / 20], v[v.count - 1 - v.count / 20]]
+        all += model.filter { $0.start < edit.outLength }.map(\.pitch)
+        guard let lo = all.min(), let hi = all.max() else { return }
+        tall = min(72, max(16, hi - lo + 6)); low = max(0, min(120 - tall, (lo + hi) / 2 - tall / 2))
     }
     private func rebuild() async {
         guard let s = source else { return }
@@ -362,6 +382,10 @@ struct VoiceEditor: View {
             return path
         }
         if page == .pitch {
+            for n in model where n.start < edit.outLength {
+                let a = x(n.start, s), r = CGRect(x: a, y: y(n.pitch + 0.5), width: max(1, x(min(n.end, edit.outLength), s) - a), height: max(3, y(n.pitch - 0.5) - y(n.pitch + 0.5)))
+                ctx.fill(Path(roundedRect: r, cornerRadius: 3), with: .color(.cyan.opacity(0.3))); ctx.stroke(Path(roundedRect: r, cornerRadius: 3), with: .color(.cyan.opacity(0.7)), lineWidth: 1)
+            }
             let f = f0
             ctx.stroke(curve(f.count) { f[$0] > 0 ? midi(f[$0]) : nil }, with: .color(.orange), lineWidth: 1.5)
             // 音程のない所に引いた線は、効かないことが分かるよう薄く描く

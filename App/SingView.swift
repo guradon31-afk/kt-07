@@ -269,12 +269,12 @@ struct SungSheet: View {
         .onDisappear { editor.player.stopPreview() }
     }
     private func row(_ i: Item, _ power: [UUID: Double]) -> some View {
-        let g = i.sung!, c = editor.project.clips.first { $0.id == i.take.clip }
+        let g = i.sung!, c = editor.project.clips.first { $0.id == (i.keep?.before ?? i.take).clip }
         return HStack(spacing: 12) {
             Button("聞く", systemImage: "play.circle.fill") { editor.hear(i) }.labelStyle(.iconOnly).font(.title2).buttonStyle(.borderless)
             Text(g.hold ? "ー" : g.kana).font(.title3.bold()).foregroundStyle(g.weak ? Color.orange : Color.primary).frame(width: 40)
             VStack(alignment: .leading, spacing: 3) {
-                Text(c.map { "素材「\($0.name)」" } ?? "素材なし").font(.callout)
+                Text((c.map { "素材「\($0.name)」" } ?? "素材なし") + (i.keep != nil ? "・加工済み" : "")).font(.callout)
                 HStack(spacing: 6) { PowerBar(value: c.flatMap { power[$0.id] } ?? 0, weak: g.weak); Text(noteName(Int(g.pitch.rounded()))).font(.caption2).foregroundStyle(.secondary) }
             }
             Spacer()
@@ -293,6 +293,8 @@ struct SwapView: View {
     var weakOnly = false
     @State private var now: UUID?
     @State private var cutting: Clip?
+    @State private var choosing = false
+    @State private var voice: VoiceDraft?
     @State private var order: [UUID] = []         // 直している間に並びが変わらないよう、開いたときの順を覚える
     private var id: UUID { now ?? first }
     private var spot: Int? { order.firstIndex(of: id) }
@@ -307,7 +309,8 @@ struct SwapView: View {
                         Spacer()
                         Button("前後と一緒に聞く", systemImage: "play.fill") { editor.hear(i) }.buttonStyle(.borderedProminent)
                     }
-                    if let c = p.clips.first(where: { $0.id == i.take.clip }) {
+                    if !i.isEmpty { Button(i.keep == nil ? "この音の声を加工する" : "声の加工を続ける", systemImage: "waveform.and.mic") { Task { voice = await editor.voiceDraft(i.id) } } }
+                    if let c = p.clips.first(where: { $0.id == (i.keep?.before ?? i.take).clip }) {
                         Button("今の素材「\(c.name)」の切り出しを直す", systemImage: "scissors") { cutting = c }
                         Button("この歌の「\(g.kana)」を全部この音にする") {
                             let all = (editor.track(track)?.items ?? []).filter { $0.sung?.kana == g.kana && $0.sung?.hold == g.hold }.map(\.id); editor.swap(Set(all), to: c)
@@ -317,7 +320,7 @@ struct SwapView: View {
                 Section(same.isEmpty ? "同じ文字の素材はありません" : "同じ文字（強い順）") { ForEach(same) { c in row(c, i) } }
                 if !near.isEmpty { Section("近い音") { ForEach(near.prefix(20)) { c in row(c, i) } } }
                 Section {
-                    Menu("ほかの素材から選ぶ") { clipButtons(p) { choose($0) } }
+                    Button("ほかの素材から選ぶ") { choosing = true }
                 }
             } else { Text("この音は、もうありません") }
         }
@@ -335,6 +338,8 @@ struct SwapView: View {
             if order.isEmpty { order = (editor.track(track)?.items ?? []).filter { $0.sung != nil && (!weakOnly || $0.sung!.weak || $0.id == first) }.sorted { $0.beat < $1.beat }.map(\.id) }
         }
         .task { await editor.weigh() }
+        .sheet(isPresented: $choosing) { ClipPicker(editor: editor, title: "素材を選ぶ", verb: "これにする") { choose($0) } }
+        .fullScreenCover(item: $voice) { d in ItemVoiceEditor(editor: editor, draft: d) }
         .sheet(item: $cutting, onDismiss: { Task { await editor.weigh() } }) { c in ClipEditor(editor: editor, clip: c) }
     }
     private func step(_ d: Int) { guard let s = spot, order.indices.contains(s + d) else { return }; now = order[s + d]; if let i = editor.item(id) { editor.hear(i) } }
