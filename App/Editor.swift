@@ -532,11 +532,3 @@ final class Editor {
         } catch { message = error.localizedDescription; return nil }
     }
 }
-
-extension Task where Success == Never, Failure == Never {
-    /// 画面を止めずに計算し、呼び出し側の取り消しも伝える
-    static func detachedValue<T>(_ work: @escaping () async throws -> T) async throws -> T {
-        let t = Task<T, Error>.detached(priority: .userInitiated) { try await work() }
-        return try await withTaskCancellationHandler { try await t.value } onCancel: { t.cancel() }
-    }
-}

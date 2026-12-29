@@ -62,10 +62,14 @@ final class Scribe {
     /// 計算中のスレッドから見る、一時停止と中止の印
     final class Gate: @unchecked Sendable {
         private let lock = NSCondition(); private var stopped = false, held = false
+        private static let once: Void = Diary.shared.note("計算が画面のスレッドで動いています")
+        private static func warn() { _ = once }
         func stop() { lock.withLock { stopped = true; lock.broadcast() } }
         func hold(_ on: Bool) { lock.withLock { held = on; lock.broadcast() } }
         /// 一時停止中はここで待つ。中止なら false
         func pass() -> Bool {
+            // 万一画面のスレッドで動いていたら、記録に残す（休ませると画面が固まるので、休まない）
+            if Thread.isMainThread { Gate.warn(); return lock.withLock { !stopped } }
             let go = lock.withLock { while held && !stopped { lock.wait() }; return !stopped }
             if go { Pace.shared.rest() }
             return go
