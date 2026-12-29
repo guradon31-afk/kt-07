@@ -66,10 +66,12 @@ extension Chorus {
                     let step = 2 * Double.pi * hz * pace / sampleRate, astep = 2 * Double.pi * levelRate / sampleRate
                     var d = 0.0, g = 0.0
                     for i in 0..<n {
+                        let turn: Double = step * Double(i) + 2 * Double.pi * (phase + shift)
                         if i & 15 == 0 {
-                            d = base + swing * sin(step * Double(i) + 2 * .pi * (phase + shift))
-                            g = 1 - levelDepth / 100 * (0.5 + 0.5 * sin(astep * Double(i) + 2 * .pi * (slow + shift)))
-                        } else { d += swing * step * cos(step * Double(i) + 2 * .pi * (phase + shift)) }
+                            d = base + swing * sin(turn)
+                            let late: Double = astep * Double(i) + 2 * Double.pi * (slow + shift), wave: Double = 0.5 + 0.5 * sin(late)
+                            g = 1 - levelDepth / 100 * wave
+                        } else { d += swing * step * cos(turn) }
                         let s = Double(i) - d
                         var y = 0.0
                         if s >= 1, Int(s) + 2 < n {

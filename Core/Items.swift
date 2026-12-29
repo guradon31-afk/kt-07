@@ -393,7 +393,7 @@ func stretch(_ l: [Float], _ r: [Float], speed: Double, _ n: Int) -> ([Float], [
     let N = 2048, hop = 1024, seek = 512
     var ol = [Float](repeating: 0, count: n + N), or = ol
     let mono = zip(l, r).map { $0 + $1 } + [Float](repeating: 0, count: N * 2)
-    let win = (0..<N).map { Float(0.5 - 0.5 * cos(2 * .pi * Double($0) / Double(N))) }
+    let win: [Float] = (0..<N).map { (i: Int) -> Float in let a: Double = 2 * Double.pi * Double(i) / Double(N); return Float(0.5 - 0.5 * cos(a)) }
     var prev = 0, out = 0, first = true
     while out < n {
         let want = Int(Double(out) * speed)
