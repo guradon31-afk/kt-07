@@ -81,8 +81,9 @@ extension Project {
         let solo = Set(tracks.filter(\.solo).map(\.id)), down = reach(solo, back: false), up = reach(solo, back: true)
         var out: [(UUID, Float, Float)] = []
         for t in tracks where !t.mute { for s in t.sends where s.audio && !s.mute && s.to == id && (solo.isEmpty || down.contains(t.id) || up.contains(id)) {
-            let g = pow(10, (s.volume + (s.pre ? 0 : t.volume)) / 20), p = s.pre ? 0 : t.pan
-            out.append((t.id, Float(g * min(1, 1 - s.pan) * min(1, 1 - p)), Float(g * min(1, 1 + s.pan) * min(1, 1 + p))))
+            let db: Double = s.pre ? s.volume : s.volume + t.volume, g: Double = pow(10, db / 20), p: Double = s.pre ? 0 : t.pan
+            let l: Double = g * min(1, 1 - s.pan) * min(1, 1 - p), r: Double = g * min(1, 1 + s.pan) * min(1, 1 + p)
+            out.append((t.id, Float(l), Float(r)))
         } }
         return out
     }

@@ -25,7 +25,8 @@ struct Kero: Codable, Hashable {
         ("全部（半音階）", Array(0..<12)), ("メジャー", [0, 2, 4, 5, 7, 9, 11]), ("マイナー", [0, 2, 3, 5, 7, 8, 10]), ("ハーモニックマイナー", [0, 2, 3, 5, 7, 8, 11]),
         ("メジャーペンタトニック", [0, 2, 4, 7, 9]), ("マイナーペンタトニック", [0, 3, 5, 7, 10]), ("ブルース", [0, 3, 5, 6, 7, 10]), ("メジャーコード", [0, 4, 7]), ("マイナーコード", [0, 3, 7]),
     ]
-    mutating func setScale(_ root: Int, _ shape: [Int]) { scale = (0..<12).map { shape.contains((($0 - root) % 12 + 12) % 12) } }
+    static func degree(_ p: Double) -> Int { let k = Int(p.rounded()) % 12; return k < 0 ? k + 12 : k }
+    mutating func setScale(_ root: Int, _ shape: [Int]) { scale = (0..<12).map { (i: Int) -> Bool in shape.contains((i - root + 120) % 12) } }
 
     /// 5msごとの、元の音程と補正後の音程（MIDI番号）。0は音程なし
     func curve(_ f0: [Double], _ notes: [SentNote]) -> (from: [Double], to: [Double]) {
@@ -38,9 +39,9 @@ struct Kero: Codable, Hashable {
         let lag = speed >= 99.5 ? 0 : 0.4 * pow(1 - Swift.max(0, speed) / 100, 2), pull = lag > 0 ? 1 - exp(-step / lag) : 1
         func nearest(_ classes: [Int], _ p: Double, _ last: Double?) -> Double? {
             var best: Double?
-            for c in classes { let v = Double(c) + 12 * ((p - Double(c)) / 12).rounded(); if best.map({ abs(v - p) < abs($0 - p) }) ?? true { best = v } }
+            for c in classes { let d = Double(c), turns: Double = ((p - d) / 12).rounded(), v: Double = d + 12 * turns; if best.map({ abs(v - p) < abs($0 - p) }) ?? true { best = v } }
             // 2つの音の間で揺れているとき、行ったり来たりしない
-            if let b = best, let l = last, b != l, classes.contains(((Int(l) % 12) + 12) % 12), abs(l - p) < abs(b - p) + 0.2 { return l }
+            if let b = best, let l = last, b != l, classes.contains(Self.degree(l)), abs(l - p) < abs(b - p) + 0.2 { return l }
             return best
         }
         var next = 0, held: [SentNote] = [], shift = 0.0, last: Double?, stuck: Double?, wasOn = false
@@ -63,12 +64,16 @@ struct Kero: Codable, Hashable {
             }
             var want: Double?
             if usesMidi, !held.isEmpty {
-                want = chord ? nearest(held.map { ((Int($0.pitch.rounded()) % 12) + 12) % 12 }, slow - tune, last) : held.last!.pitch
+                want = chord ? nearest(held.map { Self.degree($0.pitch) }, slow - tune, last) : held.last!.pitch
                 stuck = want
             } else if hold, usesMidi, let s = stuck { want = s }
             if want == nil, !allowed.isEmpty { want = nearest(allowed, slow - tune, last) }
             last = want
-            let aim = want.map { ($0 + tune - (slow + (from[k] - slow) * (1 - keep))) * much } ?? 0
+            var aim = 0.0
+            if let w = want {
+                let fine: Double = (from[k] - slow) * (1 - keep), base: Double = slow + fine
+                aim = (w + tune - base) * much
+            }
             shift += (aim - shift) * pull
             to[k] = from[k] + shift
         }
@@ -134,7 +139,7 @@ enum LongPitch {
         while k < count {
             guard f[k] <= 0, f[k - 1] > 0 else { k += 1; continue }
             var e = k; while e < count, f[e] <= 0 { e += 1 }
-            if e < count, e - k <= 5, abs(12 * log2(f[e] / f[k - 1])) < 3 { let a = f[k - 1], b = f[e]; for i in k..<e { f[i] = a * pow(b / a, Double(i - k + 1) / Double(e - k + 1)) } }
+            if e < count, e - k <= 5, abs(12 * log2(f[e] / f[k - 1])) < 3 { let a = f[k - 1], b = f[e]; let n = Double(e - k + 1); for i in k..<e { let u: Double = Double(i - k + 1) / n; f[i] = a * pow(b / a, u) } }
             k = e + 1
         }
         return PitchTrack(f0: f)

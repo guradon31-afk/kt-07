@@ -202,7 +202,8 @@ struct Layer: Equatable {
     mutating func sink(_ z: Double) {
         guard z != 0, video.w > 0, video.h > 0 else { return }
         let f = depth(z)
-        dx += (video.x + video.w / 2 + dx * video.w - 0.5) * (f - 1) / video.w; dy += (video.y + video.h / 2 + dy * video.h - 0.5) * (f - 1) / video.h
+        let cx: Double = video.x + video.w / 2 + dx * video.w - 0.5, cy: Double = video.y + video.h / 2 + dy * video.h - 0.5
+        dx += cx * (f - 1) / video.w; dy += cy * (f - 1) / video.h
         scale *= f
     }
     /// 傾けたときの、中心からのずれ
