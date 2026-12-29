@@ -22,6 +22,8 @@ struct ClipsView: View {
     @State private var editing: Clip?
     @State private var extracting: Media?
     @State private var spelling: Media?
+    @State private var library = false
+    @State private var desk = ClipDesk()
     var body: some View {
         List {
             Section("読み込む") {
@@ -44,35 +46,14 @@ struct ClipsView: View {
                     }
                 }
             }
-            Section("切り出した素材") {
-                let unknown = editor.project.clips.filter { $0.raw == nil && $0.unheard }
+            let unknown = editor.project.clips.filter { $0.raw == nil && $0.unheard }
+            Section {
+                Button("ライブラリから取り出す", systemImage: "books.vertical") { library = true }
                 if !unknown.isEmpty { Button("音程が未検出の素材をまとめて検出（\(unknown.count)個）", systemImage: "waveform.badge.magnifyingglass") { Task { await editor.hearClips(unknown.map(\.id)) } }.disabled(editor.busy) }
-                ForEach(editor.project.clips) { c in
-                    Button { editing = c } label: {
-                        HStack {
-                            Text(c.name); if c.edit != nil { Image(systemName: "wand.and.stars").foregroundStyle(.yellow).font(.caption) }; Spacer()
-                            Text(String(format: "%@  %.2f秒", noteName(Int(c.root.rounded())), c.end - c.start)).foregroundStyle(.secondary)
-                        }
-                    }.foregroundStyle(.primary)
-                    .swipeActions(edge: .leading) {
-                        Button("複製") { editor.edit { p in
-                            guard let i = p.clips.firstIndex(where: { $0.id == c.id }) else { return }
-                            var n = c; n.id = UUID(); n.name = c.name + " 複製"; p.clips.insert(n, at: i + 1)
-                        } }.tint(.blue)
-                    }
-                }
-                .onDelete { s in
-                    editor.edit { p in
-                        let ids = s.map { p.clips[$0].id }
-                        p.clips.remove(atOffsets: s)
-                        for i in p.tracks.indices { if let c = p.tracks[i].clip, ids.contains(c) { p.tracks[i].clip = nil } }
-                        for t in p.tracks.indices { for i in p.tracks[t].items.indices { for k in p.tracks[t].items[i].takes.indices {
-                            if let c = p.tracks[t].items[i].takes[k].clip, ids.contains(c) { p.tracks[t].items[i].takes[k].clip = nil }
-                        } } }
-                    }
-                }
             }
+            ClipShelves(editor: editor, desk: desk) { editing = $0 }
         }
+        .modifier(ClipDeskAlerts(editor: editor, desk: desk))
         .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .audio]) { r in
             if case .success(let u) = r { Task { _ = await editor.addMedia(u) } }
         }
@@ -87,6 +68,7 @@ struct ClipsView: View {
                 } catch { editor.message = "動画を取り出せませんでした: \(error.localizedDescription)" }
             }
         }
+        .sheet(isPresented: $library) { LibraryView(editor: editor) }
         .sheet(item: $extracting) { m in ExtractSheet(editor: editor, media: m) }
         .sheet(item: $spelling) { m in KanaSheet(editor: editor, media: m) }
         .sheet(item: $editing) { c in ClipEditor(editor: editor, clip: c) }

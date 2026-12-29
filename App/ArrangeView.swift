@@ -3,7 +3,7 @@ import SwiftUI
 struct ArrangeView: View {
     let editor: Editor
     private enum Mode: Hashable { case trim, stretch, slip }
-    private enum Grab { case none, slip, scroll, move, left, right, fadeIn, fadeOut, box, range }
+    private enum Grab { case none, slip, scroll, move, left, right, fadeIn, fadeOut, box, range, notes }
     private struct Sheet: Identifiable { let id = UUID(); let ids: Set<UUID> }
     @AppStorage("dock") private var dock = true
     @AppStorage("wideHead") private var wide = true
@@ -23,6 +23,9 @@ struct ArrangeView: View {
     @State private var target: UUID?
     @State private var draft: [UUID: Item] = [:]
     @State private var rowShift = 0
+    @State private var noteShift = 0.0       // 範囲の中の音符を動かしている量（拍）
+    @State private var asking: EarAsk?
+    @State private var library = false
     @State private var box: CGRect?
     @State private var sheet: Sheet?
     @State private var cutting: Clip?
@@ -69,6 +72,8 @@ struct ArrangeView: View {
             }
         }
         .sheet(item: $sheet) { s in ItemSheet(editor: editor, ids: s.ids) }
+        .sheet(item: $asking) { a in ListenSheet(editor: editor, job: a.job, item: a.item) }
+        .sheet(isPresented: $library) { LibraryView(editor: editor) }
         .sheet(item: $cutting) { c in ClipEditor(editor: editor, clip: c) }
         .sheet(item: $settings) { t in TrackSettings(editor: editor, id: t.id) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
@@ -83,7 +88,11 @@ struct ArrangeView: View {
         HStack(spacing: 16) {
             Button("見出しの幅", systemImage: "sidebar.left") { wide.toggle() }.foregroundStyle(wide ? Color.accentColor : Color.secondary)
             Menu {
-                Section("切り出した素材") { ForEach(editor.project.clips) { c in Button(c.name) { editor.place(clip: c) } } }
+                Section("新しいトラック") {
+                    Button("音声トラック", systemImage: "waveform") { editor.newTrack(audio: true) }
+                    Button("MIDIトラック（シンセ）", systemImage: "pianokeys") { editor.newTrack(audio: false) }
+                }
+                Section("切り出した素材") { clipButtons(editor.project) { editor.place(clip: $0) }; Button("ライブラリから取り出す", systemImage: "books.vertical") { library = true } }
                 Section("読み込み済みのファイル") { ForEach(editor.project.media.filter(\.hasSound)) { m in Button(m.name) { editor.place(media: m) } } }
                 Button("新しいファイルを選ぶ") { files = true }
             } label: { Label("追加", systemImage: "plus").labelStyle(.titleAndIcon) }
@@ -156,6 +165,7 @@ struct ArrangeView: View {
         }
         .contextMenu {
             Button("トラック設定", systemImage: "gearshape") { settings = t }
+            Button("トラックを複製", systemImage: "plus.square.on.square") { editor.duplicateTrack(t.id) }
             Button("ハモリを作る", systemImage: "music.note.list") { harmony = t }
             Button("アイテムを全部選択", systemImage: "checkmark.circle") { editor.selected = t.id; editor.picked = Set(t.items.map(\.id)) }
             Button("上へ", systemImage: "arrow.up") { editor.moveTrack(t.id, -1) }
@@ -172,10 +182,25 @@ struct ArrangeView: View {
             HStack(spacing: 0) {
                 act("設定", "slider.horizontal.3", !editor.picked.isEmpty) { sheet = Sheet(ids: editor.picked) }
                 act("分割", "scissors") { editor.splitPicked() }
-                act("範囲だけ残す", "crop", editor.range != nil) { editor.cropPicked() }
-                act("素材に切り出す", "waveform.badge.plus") { cutting = editor.clipFromItem() }
+                more("切り抜き", "crop") {
+                    Section(editor.range == nil ? "先に上の目盛りをなぞって範囲を決めてください" : "選んだ範囲を") {
+                        Button("残して、ほかを消す", systemImage: "crop") { editor.carve(.keep) }
+                        Button("消す", systemImage: "eraser") { editor.carve(.erase) }
+                        Button("新しいトラックへ移す", systemImage: "arrow.turn.down.right") { editor.carve(.move) }
+                        Button("新しいトラックへ写す", systemImage: "plus.square.on.square") { editor.carve(.copy) }
+                    }.disabled(editor.range == nil)
+                    Section("素材にする") {
+                        Button("今すぐ素材にする", systemImage: "waveform.badge.plus") { Task { await editor.quickClips() } }
+                        Button("波形を見ながら切り出す", systemImage: "waveform.path") { cutting = editor.clipFromItem() }
+                    }
+                    Button("選んだものの長さを範囲にする", systemImage: "arrow.left.and.right") { editor.rangeFromPicked() }
+                }
                 act("複製", "plus.square.on.square", !editor.picked.isEmpty) { editor.duplicatePicked() }
                 act("削除", "trash", !editor.picked.isEmpty) { editor.deletePicked() }
+                more("調べる", "ear") {
+                    Button("耳コピする", systemImage: "ear") { asking = EarAsk(job: .notes, item: editor.picked.first) }
+                    Button("BPMを測る", systemImage: "metronome") { asking = EarAsk(job: .tempo, item: editor.picked.first) }
+                }
                 act("解除", "xmark", !editor.picked.isEmpty || editor.range != nil) { editor.picked = []; editor.setRange(nil) }
             }
             Text(hint).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
@@ -249,7 +274,16 @@ struct ArrangeView: View {
             }.frame(maxWidth: .infinity).contentShape(Rectangle())
         }.disabled(!on)
     }
+    private func more<C: View>(_ title: String, _ icon: String, @ViewBuilder _ items: () -> C) -> some View {
+        Menu { items() } label: {
+            VStack(spacing: 3) {
+                Image(systemName: icon).font(.system(size: 17)).frame(height: 20)
+                Text(title).font(.system(size: 9)).lineLimit(1).minimumScaleFactor(0.7)
+            }.frame(maxWidth: .infinity).contentShape(Rectangle())
+        }
+    }
     private var hint: String {
+        if editor.picked.isEmpty, editor.range != nil, editor.track(editor.selected)?.sings == true { return "範囲の中の音符は、なぞるとまとめて動きます。「切り抜き」で残す・消す・別トラックへ" }
         if boxMode { return "囲んで選択、タップで追加・解除。右上の点線で元に戻る" }
         if !editor.picked.isEmpty { return "\(editor.picked.count)個選択中：" + (mode == .slip ? "ドラッグで、位置はそのまま中の音だけをずらす" : "そのままドラッグで移動、両端で\(stretching ? "伸縮" : "範囲")、上の角でフェード") }
         return "音声をタップして選ぶとドラッグで動かせます。目盛りをなぞると範囲指定"
@@ -293,14 +327,18 @@ struct ArrangeView: View {
                 if abs(dx) < 6 { return }
                 let b = max(0, snapped(beatAt(g.location)))
                 if abs(b - anchor) > 1e-6 { editor.setRange(min(anchor, b)...max(anchor, b)) }
+            case .notes: noteShift = abs(dx) > 4 ? snapped(dx / beatW) : 0
             default: if hypot(dx, dy) > 4 { change(dx, dy) }
             }
         }.onEnded { g in
-            defer { began = nil; dead = nil; grab = .none; draft = [:]; box = nil; rowShift = 0 }
+            defer { began = nil; dead = nil; grab = .none; draft = [:]; box = nil; rowShift = 0; noteShift = 0 }
             if zooming || dead == g.startLocation { return }
             if hypot(Double(g.translation.width), Double(g.translation.height)) < 6 { tap(g.location); return }
             if grab == .box, let b = box {
                 for (r, t) in tracks.enumerated() { for i in t.items where rect(i, r).intersects(b) { editor.picked.insert(i.id) } }
+            } else if grab == .notes, let r = editor.range, let id = editor.selected {
+                let d = max(-r.lowerBound, noteShift)
+                if d != 0 { editor.edit { $0.moveNotes(id, r, by: d) }; editor.setRange((r.lowerBound + d)...(r.upperBound + d)) }
             } else if !draft.isEmpty { commit() }
         }
     }
@@ -332,6 +370,8 @@ struct ArrangeView: View {
             return
         }
         if boxMode { grab = .box; return }
+        // 範囲の中にある、選択中のトラックの音符はまとめて動かす
+        if let row = rowAt(p), Double(p.x) > head, tracks[row].id == editor.selected, tracks[row].sings, let r = editor.range, r.contains(beatAt(p)) { grab = .notes; return }
         // 選択済みの音声の上なら編集、それ以外は画面を動かす
         guard let i = hit(p), let row = rowAt(p), editor.picked.contains(i.id) else { grab = .scroll; return }
         editor.selected = tracks[row].id
@@ -410,7 +450,7 @@ struct ArrangeView: View {
     }
     private var zoom: some Gesture {
         MagnifyGesture().onChanged { g in
-            if !zooming { zooming = true; dead = began; grab = .none; draft = [:]; box = nil; rowShift = 0; origin = (left, top, beatW) }
+            if !zooming { zooming = true; dead = began; grab = .none; draft = [:]; box = nil; rowShift = 0; noteShift = 0; origin = (left, top, beatW) }
             let px = max(0, Double(g.startLocation.x) - head), at = origin.left + px / origin.beatW
             beatW = max(2, min(1200, origin.beatW * Double(g.magnification)))
             left = max(0, at - px / beatW)
@@ -477,8 +517,10 @@ struct ArrangeView: View {
         }
         guard let lo = t.notes.map(\.pitch).min(), let hi = t.notes.map(\.pitch).max() else { return }
         let step = (rowH - 14) / Double(max(12, hi - lo + 1))
+        let moving = noteShift != 0 && t.id == editor.selected ? editor.range : nil
         for n in t.notes where x(n.beat) < w && x(n.beat + n.length) > head {
-            let r = CGRect(x: x(n.beat), y: y(row) + 6 + Double(hi - n.pitch) * step, width: max(1, n.length * beatW - 1), height: max(1.5, step))
+            let d = moving.map { n.beat < $0.upperBound && n.beat + n.length > $0.lowerBound } == true ? noteShift : 0
+            let r = CGRect(x: x(n.beat + d), y: y(row) + 6 + Double(hi - n.pitch) * step, width: max(1, n.length * beatW - 1), height: max(1.5, step))
             ctx.fill(Path(r), with: .color(.cyan.opacity(0.7)))
         }
     }

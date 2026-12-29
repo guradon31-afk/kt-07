@@ -114,6 +114,7 @@ struct LyricSheet: View {
     @State private var progress: Double?
     @State private var fixing: Fix?
     @State private var asNew = false
+    @State private var folder: String?
     @AppStorage("sing.stop") private var stopTakes = false
     @AppStorage("sing.rotate") private var rotate = false
     @AppStorage("sing.early") private var early = true
@@ -137,6 +138,8 @@ struct LyricSheet: View {
                 }
                 stock(t)
                 Section("並べ方") {
+                    let homes = editor.project.shelves.filter { $0.folder != nil && $0.clips.contains { $0.kana != nil } }
+                    if !homes.isEmpty { Picker("使う素材", selection: $folder) { Text("全部").tag(String?.none); ForEach(homes) { h in Text(h.folder ?? "").tag(h.folder) } } }
                     Picker("同じ文字が何度も出るとき", selection: $rotate) { Text("いつも一番強い音").tag(false); Text("強い順に使い回す").tag(true) }
                     Toggle("母音を拍に合わせる（子音は少し前に出す）", isOn: $early)
                     Toggle("声の大きさをそろえる", isOn: $level)
@@ -174,7 +177,7 @@ struct LyricSheet: View {
         else if extra < 0 { asked = "音符が\(-extra)個余りました。伸ばす所に「ー」を入れるか、「音符ごとに直す」でずらしてください" }
     }
     @ViewBuilder private func stock(_ t: Track) -> some View {
-        let have = Set(editor.project.clips.compactMap { $0.kana }.map(Lyric.sound)), total = editor.project.clips.filter { $0.kana != nil }.count
+        let mine = editor.project.clips.filter { $0.kana != nil && (folder == nil || $0.folder == folder) }, have = Set(mine.compactMap { $0.kana }.map(Lyric.sound)), total = mine.count
         let want = Set(t.notes.flatMap { Lyric.split($0.lyric ?? "") }.filter { ![Lyric.hold, Lyric.stop, Lyric.rest].contains($0) }.map(Lyric.sound))
         let lack = want.subtracting(have).sorted()
         Section {
@@ -189,7 +192,7 @@ struct LyricSheet: View {
         Task {
             await editor.weigh { progress = $0 }
             progress = nil
-            guard let (new, _) = editor.sing(id, SingOptions(rotate: rotate, early: early, level: level, substitute: near), remake: remake) else { asked = "並べる歌詞がありません。先に歌詞を割り当ててください"; return }
+            guard let (new, _) = editor.sing(id, SingOptions(folder: folder, rotate: rotate, early: early, level: level, substitute: near), remake: remake) else { asked = "並べる歌詞がありません。先に歌詞を割り当ててください"; return }
             fixing = Fix(id: new)
         }
     }
@@ -314,7 +317,7 @@ struct SwapView: View {
                 Section(same.isEmpty ? "同じ文字の素材はありません" : "同じ文字（強い順）") { ForEach(same) { c in row(c, i) } }
                 if !near.isEmpty { Section("近い音") { ForEach(near.prefix(20)) { c in row(c, i) } } }
                 Section {
-                    Menu("ほかの素材から選ぶ") { ForEach(p.clips) { c in Button(c.name) { choose(c) } } }
+                    Menu("ほかの素材から選ぶ") { clipButtons(p) { choose($0) } }
                 }
             } else { Text("この音は、もうありません") }
         }

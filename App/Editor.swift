@@ -244,12 +244,63 @@ final class Editor {
     /// 時間範囲があればその両端で、なければ再生位置で分ける
     func splitPicked() {
         let at = range.map { [$0.lowerBound, $0.upperBound] } ?? [project.beat(player.seconds)]
+        if picked.isEmpty, let t = track(selected), t.sings {
+            var hit = false; edit { hit = $0.splitNotes(t.id, at: at) }
+            if !hit { message = "赤い線か範囲の端を、音符の上に置いてください" }
+            return
+        }
         slice(at) { _ in true }
     }
     /// 時間範囲の外側を消す
     func cropPicked() {
         guard let r = range else { message = "先に上の目盛りを横になぞって範囲を決めてください"; return }
         slice([r.lowerBound, r.upperBound]) { $0.beat >= r.lowerBound - 1e-6 && $0.beat + $0.length <= r.upperBound + 1e-6 }
+    }
+    /// 範囲をその場で切り抜く。音声を選んでいればそれだけ、なければ選択中のトラック（MIDIも）
+    func carve(_ how: Carve) {
+        guard let r = range else { message = "先に上の目盛りを横になぞって範囲を決めてください"; return }
+        let only: Set<UUID>? = picked.isEmpty ? nil : picked
+        let ids = only == nil ? [selected].compactMap { $0 } : project.tracks.filter { $0.items.contains { picked.contains($0.id) } }.map(\.id)
+        var hit = false, made: [UUID] = []
+        edit { p in for t in ids { let x = p.carve(t, r, how, only: only); hit = hit || x.hit; if let m = x.made { made.append(m) } } }
+        if !hit { message = "範囲の中に、切り抜くものがありません。トラックか音声を選んでください"; return }
+        let left = Set(project.tracks.flatMap(\.items).map(\.id)); picked = made.isEmpty ? picked.intersection(left) : Set(project.tracks.filter { made.contains($0.id) }.flatMap(\.items).map(\.id))
+        if let m = made.first { selected = m }
+    }
+    /// 選んだ音声（範囲があればその部分）を、画面を開かずに素材にする
+    func quickClips() async {
+        let ids = targets(project), list = project.tracks.flatMap(\.items).filter { ids.contains($0.id) && !$0.isEmpty }.sorted { $0.beat < $1.beat }
+        var new: [Clip] = [], long = false
+        for i in list {
+            let a = max(i.beat, range?.lowerBound ?? i.beat), b = min(i.beat + i.length, range?.upperBound ?? .infinity)
+            guard b > a, let s = project.sourceRange(i, a, b) else { continue }
+            if s.end - s.start > 30 { long = true; continue }
+            new.append(Clip(name: "素材\(project.clips.count + new.count + 1)", media: s.media, start: s.start, vowel: s.start, end: s.end))
+        }
+        guard !new.isEmpty else { message = long ? "30秒を超える所は素材にできません。目盛りをなぞって範囲を決めてください" : "素材にしたい音声を選ぶか、範囲を決めてください"; return }
+        edit { $0.clips += new }
+        await hearClips(new.map(\.id))
+        message = "\(new.count)個を「素材」に加えました"
+    }
+    /// 選んだ音声、なければ選択中のトラックの音符の端から端までを範囲にする
+    func rangeFromPicked() {
+        let i = pickedItems, n = track(selected)?.notes ?? []
+        let a = i.isEmpty ? n.map(\.beat).min() : i.map(\.beat).min(), b = i.isEmpty ? n.map { $0.beat + $0.length }.max() : i.map { $0.beat + $0.length }.max()
+        guard let a, let b, b > a else { message = "音声か、MIDIのトラックを選んでください"; return }
+        setRange(a...b)
+    }
+    @discardableResult
+    func newTrack(audio: Bool) -> UUID {
+        let n = project.tracks.count + 1, t = audio ? Track(name: "音声\(n)", mode: .items) : Track(name: "MIDI \(n)", mode: .synth)
+        edit { p in if let i = p.tracks.firstIndex(where: { $0.id == selected }) { p.tracks.insert(t, at: i + 1) } else { p.tracks.append(t) } }
+        selected = t.id; picked = []; return t.id
+    }
+    func duplicateTrack(_ id: UUID) { var n: UUID?; edit { n = $0.duplicateTrack(id) }; if let n { selected = n; picked = [] } }
+    /// ファイルを、曲の頭から新しい音声トラックに置く
+    func placeSong(_ m: Media) -> UUID {
+        var k = Take(name: m.name, media: m.id); k.method = .music
+        let i = Item(beat: 0, length: project.beat(m.duration), takes: [k]); var t = Track(name: m.name, mode: .items); t.items = [i]
+        edit { $0.tracks.append(t) }; selected = t.id; picked = [i.id]; return i.id
     }
     private func slice(_ at: [Double], keep: (Item) -> Bool) {
         let ids = targets(project); var hit = false, inside: Set<UUID> = []

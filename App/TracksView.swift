@@ -13,26 +13,21 @@ struct TracksView: View {
     @State private var picking = false
     @State private var song: MidiSong?
     @State private var editing: Track?
-    @State private var listening = false
+    @State private var asking: EarAsk?
     private var earLabel: String {
         let s = Scribe.shared
-        if s.running { return s.paused ? "耳コピは一時停止中" : "耳コピ中 \(Int(s.done * 100))%" }
-        if s.memo != nil, s.project == editor.project.id { return "耳コピの結果を見る" }
-        return "曲から耳コピする・BPMを調べる"
+        if s.running { return s.paused ? "耳コピは一時停止中" : "\(s.job == .notes ? "耳コピ中" : "BPMを測定中") \(Int(s.done * 100))%" }
+        if s.memo != nil, s.project == editor.project.id { return s.job == .notes ? "耳コピの結果を見る" : "耳コピする（音符を作る）" }
+        return "耳コピする（音符を作る）"
     }
     var body: some View {
         List {
             Section {
                 Button("MIDIを読み込む", systemImage: "pianokeys") { picking = true }
-                Button(earLabel, systemImage: "ear") { listening = true }
-                Button("空のトラックを追加", systemImage: "plus") {
-                    let c = editor.project.clips.first?.id, t = Track(name: "トラック\(editor.project.tracks.count + 1)", clip: c, mode: c == nil ? .synth : .tune)
-                    editor.edit { $0.tracks.append(t) }; editor.selected = t.id
-                }
-                Button("音声トラックを追加", systemImage: "waveform.badge.plus") {
-                    let t = Track(name: "音声\(editor.project.tracks.count + 1)", mode: .items)
-                    editor.edit { $0.tracks.append(t) }; editor.selected = t.id; openArrange()
-                }
+                Button(earLabel, systemImage: "ear") { asking = EarAsk(job: .notes, item: editor.picked.first) }
+                Button("BPMを測る", systemImage: "metronome") { asking = EarAsk(job: .tempo, item: editor.picked.first) }.disabled(Scribe.shared.running)
+                Button("MIDIトラックを新規作成", systemImage: "plus") { editor.newTrack(audio: false); openRoll() }
+                Button("音声トラックを新規作成", systemImage: "waveform.badge.plus") { editor.newTrack(audio: true); openArrange() }
                 LabeledContent("テンポ") {
                     if editor.project.tempo.count > 1 { Text("MIDIに従う（変化\(editor.project.tempo.count)か所）") }
                     else {
@@ -59,6 +54,7 @@ struct TracksView: View {
                         Spacer()
                         Menu("設定") {
                             Button("トラック設定") { editing = t }
+                            Button("トラックを複製", systemImage: "plus.square.on.square") { editor.duplicateTrack(t.id) }
                             if t.sings { Button("歌詞を付けて歌わせる", systemImage: "music.mic") { singing = t }.disabled(t.notes.isEmpty) }
                             if t.items.contains(where: { $0.sung != nil }) { Button("並べた音を直す", systemImage: "arrow.left.arrow.right") { fixing = t } }
                             Button("ハモリを作る") { harmony = t }
@@ -87,7 +83,7 @@ struct TracksView: View {
         .sheet(isPresented: Binding(get: { song != nil }, set: { if !$0 { song = nil } })) {
             if let song { MidiSheet(editor: editor, song: song) }
         }
-        .sheet(isPresented: $listening) { ListenSheet(editor: editor) }
+        .sheet(item: $asking) { a in ListenSheet(editor: editor, job: a.job, item: a.item) }
         .sheet(item: $converting) { t in ConvertSheet(editor: editor, track: t, done: openArrange) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
         .sheet(item: $singing) { t in LyricSheet(editor: editor, id: t.id) }
@@ -109,6 +105,7 @@ struct MidiSheet: View {
     let editor: Editor
     let song: MidiSong
     var extra: ((inout Project) -> Void)?     // 一緒に取り込むもの
+    var tempo = true                          // テンポも取り込めるか
     var done: (() -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var skip: Set<UUID> = []
@@ -119,7 +116,7 @@ struct MidiSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Toggle("テンポと拍子も合わせる", isOn: $useTempo)
+                if tempo { Toggle("テンポと拍子も合わせる", isOn: $useTempo) }
                 ForEach(song.parts) { part in
                     VStack(alignment: .leading) {
                         Toggle(isOn: Binding(get: { !skip.contains(part.id) }, set: { if $0 { skip.remove(part.id) } else { skip.insert(part.id) } })) {
@@ -127,7 +124,7 @@ struct MidiSheet: View {
                         }
                         Picker("素材", selection: Binding(get: { clips[part.id] }, set: { clips[part.id] = $0 })) {
                             Text("なし（シンセで鳴らす）").tag(UUID?.none)
-                            ForEach(editor.project.clips) { Text($0.name).tag(UUID?.some($0.id)) }
+                            clipTags(editor.project)
                         }
                         if clips[part.id] == nil {
                             Picker("音色", selection: Binding(get: { tone(part) }, set: { tones[part.id] = $0 })) { ForEach(Synth.Tone.allCases) { Text($0.label).tag($0) } }
@@ -135,7 +132,7 @@ struct MidiSheet: View {
                     }
                 }
             }
-            .navigationTitle(extra == nil ? "MIDIの読み込み" : "トラックに追加").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(extra == nil && tempo ? "MIDIの読み込み" : "トラックに追加").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("追加") { add(); dismiss(); done?() } }
@@ -149,7 +146,7 @@ struct MidiSheet: View {
             return t
         }
         editor.edit { p in
-            if useTempo { p.setTempo(song.tempo); p.meter = song.meter }
+            if tempo, useTempo { p.setTempo(song.tempo); p.meter = song.meter }
             p.tracks += new
             extra?(&p)
         }
@@ -172,7 +169,7 @@ struct TrackSettings: View {
                             editor.editTrack(id) { $0.clip = v; if v != nil, $0.mode == .synth { $0.mode = $0.synth.tone == .drums ? .oneShot : .tune } }
                         })) {
                             Text("なし").tag(UUID?.none)
-                            ForEach(editor.project.clips) { Text($0.name).tag(UUID?.some($0.id)) }
+                            clipTags(editor.project)
                         }
                     }
                     Picker("鳴らし方", selection: editor.bind(id, \.mode, .tune)) { ForEach(PlayMode.allCases) { Text($0.label).tag($0) } }

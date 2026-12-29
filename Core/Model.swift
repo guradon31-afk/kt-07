@@ -37,6 +37,7 @@ struct Clip: Codable, Hashable, Identifiable {
     var root: Double = 60       // 元の音程（MIDI番号、小数可）
     var edit: VoiceEdit?        // 声の加工。mediaは加工済みの音を指す
     var raw: RawClip?           // 加工前の切り出し
+    var folder: String?         // まとめて入れておくフォルダ
     var vocal: Vocal?           // 声の強さ。まだ測っていなければnil
 }
 

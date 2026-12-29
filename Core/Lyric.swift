@@ -51,6 +51,7 @@ struct Sung: Codable, Hashable {
     var weak = false            // 弱い、代用、または音がない
 }
 struct SingOptions: Equatable {
+    var folder: String?         // 使う素材のフォルダ。nilなら全部
     var rotate = false          // 強い順に使い回す
     var early = true            // 子音を拍より前に出し、母音を拍に合わせる
     var level = true            // 大きさをそろえる
@@ -124,9 +125,9 @@ extension Project {
     static let weakLine = 45.0
     struct Candidate: Identifiable { var clip: Clip; var strength: Double; var far: Int; var id: UUID { clip.id } }
     /// その文字に使える素材。同じ文字の強いものから、次に近い音
-    func candidates(_ kana: String, _ power: [UUID: Double]? = nil) -> [Candidate] {
+    func candidates(_ kana: String, _ power: [UUID: Double]? = nil, folder: String? = nil) -> [Candidate] {
         let power = power ?? strengths()
-        return clips.compactMap { c in c.kana.flatMap { Lyric.distance(kana, $0) }.map { Candidate(clip: c, strength: power[c.id] ?? 0, far: $0) } }
+        return clips.filter { folder == nil || $0.folder == folder }.compactMap { c in c.kana.flatMap { Lyric.distance(kana, $0) }.map { Candidate(clip: c, strength: power[c.id] ?? 0, far: $0) } }
             .sorted { ($0.far, -$0.strength) < ($1.far, -$1.strength) }
     }
 
@@ -179,7 +180,7 @@ extension Project {
             var g = c.g
             let was = old?.items.first { $0.sung?.note == g.note && $0.sung?.part == g.part && $0.sung?.kana == g.kana && $0.sung?.hold == g.hold }
             var pick: Clip?
-            let list = known[g.kana] ?? candidates(g.kana, power); known[g.kana] = list
+            let list = known[g.kana] ?? candidates(g.kana, power, folder: o.folder); known[g.kana] = list
             if let w = was, w.sung?.hand == true, let k = clips.first(where: { $0.id == w.take.clip }) { pick = k; g.hand = true; g.weak = false }
             else if g.hold, let l = last { pick = l; g.weak = (power[l.id] ?? 0) < Self.weakLine }
             else {

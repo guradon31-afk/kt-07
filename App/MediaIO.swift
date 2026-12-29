@@ -53,10 +53,10 @@ enum MediaIO {
     }
 
     /// 先頭から指定秒数までを、指定した細かさのモノラルで読む
-    static func mono(_ url: URL, rate: Double, seconds: Double) async throws -> [Float] {
+    static func mono(_ url: URL, rate: Double, from: Double = 0, seconds: Double) async throws -> [Float] {
         let n = max(0, Int(seconds * rate))
         var x = [Float](repeating: 0, count: n)
-        try await read(url, from: 0, to: seconds, rate: rate) { p, at in
+        try await read(url, from: from, to: from + seconds, rate: rate) { p, at in
             for i in 0..<(p.count / 2) where at + i >= 0 && at + i < n { x[at + i] = (p[i * 2] + p[i * 2 + 1]) / 2 }
         }
         return x

@@ -73,6 +73,8 @@ struct KanaSheet: View {
     @State private var used: Media?                  // 実際に切り出す音（抽出した声など）
     @State private var sound: [Float] = []           // 48kHz
     @State private var gate = Scribe.Gate()
+    @State private var folder = ""
+    @AppStorage("kana.library") private var share = false
     struct Piece: Identifiable { var id = UUID(); var p: KanaPiece; var on = true }
 
     private var end: Double { min(media.duration, from + length) }
@@ -86,7 +88,15 @@ struct KanaSheet: View {
             Form {
                 if working { Section { HStack { ProgressView(); Text(stage) }; Button("中止", role: .destructive) { gate.stop() } } }
                 if let error { Section { Text(error).foregroundStyle(.red).font(.callout) } }
-                if phrases.isEmpty { setup } else { words; if !pieces.isEmpty { list } }
+                if phrases.isEmpty { setup } else {
+                    if !pieces.isEmpty {
+                        Section {
+                            TextField("フォルダの名前", text: $folder)
+                            Toggle("ライブラリにも保存（ほかのプロジェクトでも使う）", isOn: $share)
+                        } header: { Text("保存先のフォルダ") }
+                    }
+                    words; if !pieces.isEmpty { list }
+                }
             }
             .disabled(working && phrases.isEmpty && stage.isEmpty)
             .navigationTitle("五十音に切り抜く").navigationBarTitleDisplayMode(.inline)
@@ -95,7 +105,7 @@ struct KanaSheet: View {
                 if pieces.contains(where: \.on) { ToolbarItem(placement: .confirmationAction) { Button("\(pieces.filter(\.on).count)個を保存") { save() }.disabled(working) } }
             }
             .interactiveDismissDisabled(working || !pieces.isEmpty)
-            .onAppear { length = min(60, media.duration) }
+            .onAppear { length = min(60, media.duration); if folder.isEmpty { folder = "五十音 " + media.name } }
         }
     }
     @ViewBuilder private var setup: some View {
@@ -211,17 +221,19 @@ struct KanaSheet: View {
             }) ?? []
             let roots = heard.map(\.0)
             let known = roots.compactMap { $0 }.sorted(), middle = known.isEmpty ? 60 : known[known.count / 2]
+            let name = folder.trimmingCharacters(in: .whitespaces), home: String? = name.isEmpty ? nil : name; var ids: Set<UUID> = []
             editor.edit { p in
                 var count: [String: Int] = [:]
-                for c in p.clips { if let k = Mora.split(c.name).first?.kana, c.name.hasPrefix(k) { count[k, default: 0] += 1 } }
+                for c in p.clips where c.folder == home { if let k = Mora.split(c.name).first?.kana, c.name.hasPrefix(k) { count[k, default: 0] += 1 } }
                 for (i, k) in picked.enumerated() {
                     count[k.mora.kana, default: 0] += 1; let n = count[k.mora.kana]!
                     let s = at + k.start, e = at + k.end
                     var made = Clip(name: n == 1 ? k.mora.kana : "\(k.mora.kana)\(n)", media: m.id, start: s, vowel: min(e - 0.01, at + k.vowel), end: e, root: (i < roots.count ? roots[i] : nil) ?? middle)
                     made.vocal = i < heard.count ? heard[i].1 : nil
-                    p.clips.append(made)
+                    made.folder = home; ids.insert(made.id); p.clips.append(made)
                 }
             }
+            if share { do { _ = try Shelf.shared.save(ids, from: editor) } catch { editor.message = "ライブラリに保存できませんでした: \(error.localizedDescription)" } }
             editor.player.stopPreview(); dismiss()
         }
     }
