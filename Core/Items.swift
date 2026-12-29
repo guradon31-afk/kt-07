@@ -601,6 +601,7 @@ func decodeProject(_ data: Data) throws -> Project {
     p.merge(try object(Project(name: ""))) { a, _ in a }
     p["video"] = deep(p["video"], try object(VideoSettings()))
     let fxBase = try object(Effects()), videoBase = try object(TrackVideo())
+    let synthBase = try object(Synth())
     let sendBase = try object(Send(to: UUID()))
     let takeBase = try object(Take()), itemBase = try object(Item(beat: 0, length: 1))
     p["media"] = fill(p["media"], ["made": false, "still": false, "silent": false])
@@ -614,7 +615,7 @@ func decodeProject(_ data: Data) throws -> Project {
             if fx["order"] == nil, fx["loudFirst"] as? Bool == true { fx["order"] = FX.voice.map(\.rawValue) }
             t["fx"] = deep(fx, fxBase)
         }
-        t["sends"] = fill(t["sends"], sendBase); t["video"] = deep(t["video"], videoBase)
+        t["synth"] = deep(t["synth"], synthBase); t["sends"] = fill(t["sends"], sendBase); t["video"] = deep(t["video"], videoBase)
         t["items"] = fill(t["items"], itemBase).map { i -> [String: Any] in
             var i = i; i["takes"] = fill(i["takes"], takeBase); if let f = i["fx"] as? [String: Any] { i["fx"] = deep(f, fxBase) }; return i
         }

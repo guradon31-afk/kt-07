@@ -20,6 +20,7 @@ func renderTrack(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?, feed: F
 private func dry(_ t: Track, _ p: Project, voice: Voice?, song: Stereo?) -> Stem {
     var stem = Stem()
     if t.mode == .items { return stem }
+    if t.mode == .synth { return synthesize(t, p) }
     if t.mode == .song {
         guard let song else { return stem }
         let shift = Int(t.offset * sampleRate)

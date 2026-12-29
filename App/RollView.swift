@@ -124,10 +124,14 @@ struct RollView: View {
                 let len = snap > 0 ? snap : 0.25
                 let b = snap > 0 ? floor(beat / snap) * snap : beat
                 let n = Note(beat: max(0, b), length: len, pitch: max(0, min(127, Int(row.rounded(.up)))))
-                editor.editTrack(id) { $0.notes.append(n) }; picked = n.id
-            case .scroll where tap: picked = hit(g.location)?.id
+                editor.editTrack(id) { $0.notes.append(n) }; picked = n.id; editor.play(n.pitch, in: id)
+            case .scroll where tap:
+                if Double(g.location.x) < keyW { if let id = editor.selected { editor.play(max(0, min(127, Int(row.rounded(.up)))), in: id) } }
+                else { picked = hit(g.location)?.id; if let n = note, let id = editor.selected { editor.play(n.pitch, in: id) } }
             case .move, .resize:
-                if let d = draft, let id = editor.selected { change(id, d.id) { $0 = d } }
+                if let id = editor.selected {
+                    if let d = draft { if d.pitch != note?.pitch { editor.play(d.pitch, in: id) }; change(id, d.id) { $0 = d } } else if tap, let n = note { editor.play(n.pitch, in: id) }
+                }
             default: break
             }
         }

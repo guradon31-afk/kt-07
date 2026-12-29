@@ -60,18 +60,18 @@ extension Project {
     func guessKey() -> MusicKey? {
         var written: [(pitch: Int, weight: Double)] = [], heard = written
         for t in tracks {
-            if t.mode == .tune || t.mode == .speed { for n in t.notes { written.append((n.pitch + t.transpose, n.length)) } }
+            if t.melodic { for n in t.notes { written.append((n.pitch + t.transpose, n.length)) } }
             if t.mode == .items { for i in t.items { if let h = sounding(i) { heard.append((Int(h.rounded()), i.length)) } } }
         }
         return MusicKey.detect(written) ?? MusicKey.detect(heard)
     }
 
     func harmonies(_ t: Track, _ plan: HarmonyPlan) -> [Track] {
-        guard let key = plan.key ?? guessKey(), t.mode != .song, t.mode != .oneShot else { return [] }
+        guard let key = plan.key ?? guessKey(), t.mode != .song, t.mode != .oneShot, t.mode != .synth || t.melodic else { return [] }
         // 同じ時刻に鳴る伴奏の音（自分自身とドラムは除く）
         var backing: [(from: Double, to: Double, pc: Int)] = []
         if plan.chords {
-            for b in tracks where b.id != t.id && (b.mode == .tune || b.mode == .speed) {
+            for b in tracks where b.id != t.id && b.melodic {
                 for n in b.notes { backing.append((n.beat, n.beat + n.length, (((n.pitch + b.transpose) % 12) + 12) % 12)) }
             }
             backing.sort { $0.from < $1.from }

@@ -308,7 +308,7 @@ struct ConvertSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("変換") { editor.toItems(track, o); dismiss(); done() } }
             }
-            .onAppear { o.clip = track.clip; o.drum = track.mode == .oneShot; o.flatten = track.flatten; o.fit = track.stretch && track.mode == .tune; base(); count() }
+            .onAppear { o.clip = track.clip; o.drum = track.mode == .oneShot || (track.mode == .synth && track.synth.tone == .drums); o.flatten = track.flatten; o.fit = track.stretch && track.mode == .tune; base(); count() }
             .onChange(of: o.clip) { _, _ in base() }
             .onChange(of: o.fit) { _, on in if on { o.loop = false } }
             .onChange(of: o.drum) { _, _ in count() }

@@ -63,7 +63,7 @@ struct SendSheet: View {
             Toggle("一時的に止める", isOn: bind(s, \.mute))
             Button("このセンドを削除", role: .destructive) { editor.editTrack(id) { $0.sends.removeAll { $0.id == s.id } } }
         } header: { Text("→ \(name(s.to))") } footer: {
-            if s.midi { Text("音符は、このトラックをミュートしていても届きます。素材を割り当てなければ、このトラック自体は鳴りません") }
+            if s.midi { Text("音符は、このトラックをミュートしていても届きます。このトラック自体の音がいらないときは、ミュートしてください") }
         }
     }
     private func shift(_ s: Send, _ d: Int) { let b = bind(s, \.transpose); b.wrappedValue = max(-48, min(48, b.wrappedValue + d)) }

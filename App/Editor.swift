@@ -42,7 +42,7 @@ func renderAll(_ p: Project, _ old: RenderCache, keep: (UUID, RenderCache.Entry)
     for t in p.renderOrder {
         try Task.checkCancellation()
         if MediaIO.freeMemory < 300 { next.items = ItemCache() }     // 残りが少なければ作業用の音を捨てる
-        let clip = p.clips.first { $0.id == t.clip }
+        let clip = t.mode == .synth ? nil : p.clips.first { $0.id == t.clip }
         let used = t.mode == .items ? p.clips.filter { c in t.items.contains { $0.takes.contains { $0.clip == c.id } } } : clip.map { [$0] } ?? []
         if let clip, t.mode != .song, t.mode != .items, next.voices[clip.id] == nil {
             if let v = old.voices[clip.id], v.clip == clip { next.voices[clip.id] = v }

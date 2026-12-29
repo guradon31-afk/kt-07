@@ -26,7 +26,7 @@ struct TracksView: View {
                 Button("MIDIを読み込む", systemImage: "pianokeys") { picking = true }
                 Button(earLabel, systemImage: "ear") { listening = true }
                 Button("空のトラックを追加", systemImage: "plus") {
-                    let t = Track(name: "トラック\(editor.project.tracks.count + 1)", clip: editor.project.clips.first?.id)
+                    let c = editor.project.clips.first?.id, t = Track(name: "トラック\(editor.project.tracks.count + 1)", clip: c, mode: c == nil ? .synth : .tune)
                     editor.edit { $0.tracks.append(t) }; editor.selected = t.id
                 }
                 Button("音声トラックを追加", systemImage: "waveform.badge.plus") {
@@ -54,7 +54,7 @@ struct TracksView: View {
                         VStack(alignment: .leading) {
                             Text(t.name).lineLimit(1)
                             Text(detail(t)).font(.caption)
-                                .foregroundStyle(t.clip == nil && t.mode != .items && t.sends.isEmpty ? Color.orange : Color.secondary)
+                                .foregroundStyle(t.clip == nil && t.mode != .items && t.mode != .synth && t.sends.isEmpty ? Color.orange : Color.secondary)
                         }
                         Spacer()
                         Menu("設定") {
@@ -99,6 +99,7 @@ struct TracksView: View {
         let to = t.sends.filter { !$0.mute && ($0.midi || $0.audio) }.compactMap { s in editor.track(s.to)?.name }
         let tail = to.isEmpty ? "" : " → " + to.joined(separator: "、")
         if t.mode == .items { return "アイテム\(t.items.count)個" + tail }
+        if t.mode == .synth { return "シンセ：\(t.synth.tone.label)・\(t.notes.count)音" + tail }
         return clipName(t.clip) + "・" + (t.mode == .song ? "曲" : "\(t.notes.count)音") + tail
     }
     private func clipName(_ id: UUID?) -> String { editor.project.clips.first { $0.id == id }?.name ?? "素材なし" }
@@ -113,6 +114,8 @@ struct MidiSheet: View {
     @State private var skip: Set<UUID> = []
     @State private var clips: [UUID: UUID] = [:]
     @State private var useTempo = true
+    @State private var tones: [UUID: Synth.Tone] = [:]
+    private func tone(_ p: MidiPart) -> Synth.Tone { tones[p.id] ?? Synth.guess(p.name, drum: p.isDrum) }
     var body: some View {
         NavigationStack {
             List {
@@ -123,8 +126,11 @@ struct MidiSheet: View {
                             Text("\(part.name)（\(part.notes.count)音\(part.isDrum ? "・ドラム" : "")）")
                         }
                         Picker("素材", selection: Binding(get: { clips[part.id] }, set: { clips[part.id] = $0 })) {
-                            Text("あとで選ぶ").tag(UUID?.none)
+                            Text("なし（シンセで鳴らす）").tag(UUID?.none)
                             ForEach(editor.project.clips) { Text($0.name).tag(UUID?.some($0.id)) }
+                        }
+                        if clips[part.id] == nil {
+                            Picker("音色", selection: Binding(get: { tone(part) }, set: { tones[part.id] = $0 })) { ForEach(Synth.Tone.allCases) { Text($0.label).tag($0) } }
                         }
                     }
                 }
@@ -137,8 +143,10 @@ struct MidiSheet: View {
         }
     }
     private func add() {
-        let new = song.parts.filter { !skip.contains($0.id) }.map { part in
-            Track(name: part.name, clip: clips[part.id], mode: part.isDrum ? .oneShot : .tune, notes: part.notes)
+        let new = song.parts.filter { !skip.contains($0.id) }.map { (part: MidiPart) -> Track in
+            var t = Track(name: part.name, clip: clips[part.id], mode: clips[part.id] == nil ? .synth : part.isDrum ? .oneShot : .tune, notes: part.notes)
+            t.synth = Synth(tone(part))
+            return t
         }
         editor.edit { p in
             if useTempo { p.setTempo(song.tempo); p.meter = song.meter }
@@ -159,7 +167,10 @@ struct TrackSettings: View {
                 if let t = editor.track(id) {
                     TextField("名前", text: editor.bind(id, \.name, ""))
                     if t.mode != .items {
-                        Picker("素材", selection: editor.bind(id, \.clip, nil)) {
+                        Picker("素材", selection: Binding(get: { editor.track(id)?.clip }, set: { v in
+                            // 素材を選んだら、その素材で鳴らす
+                            editor.editTrack(id) { $0.clip = v; if v != nil, $0.mode == .synth { $0.mode = $0.synth.tone == .drums ? .oneShot : .tune } }
+                        })) {
                             Text("なし").tag(UUID?.none)
                             ForEach(editor.project.clips) { Text($0.name).tag(UUID?.some($0.id)) }
                         }
@@ -167,6 +178,10 @@ struct TrackSettings: View {
                     Picker("鳴らし方", selection: editor.bind(id, \.mode, .tune)) { ForEach(PlayMode.allCases) { Text($0.label).tag($0) } }
                     if t.mode == .song {
                         Knob(title: "開始位置のずれ（秒）", value: editor.bind(id, \.offset, 0), range: -5...5, format: "%.3f")
+                    } else if t.mode == .synth {
+                        SynthSection(synth: editor.bind(id, \.synth, Synth()), hear: { editor.play(editor.track(id)?.synth.tone == .drums ? 38 : 60, in: id) })
+                        if t.synth.tone != .drums { Stepper("移調: \(t.transpose)半音", value: editor.bind(id, \.transpose, 0), in: -36...36) }
+                        Toggle("次の音で前の音を切る", isOn: editor.bind(id, \.choke, false))
                     } else if t.mode != .items {
                         if t.mode != .oneShot {
                             Stepper("移調: \(t.transpose)半音", value: editor.bind(id, \.transpose, 0), in: -36...36)

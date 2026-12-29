@@ -35,7 +35,11 @@ func finish(_ stem: Stem, _ t: Track, _ feed: Feed) -> Stem {
     return s
 }
 
-extension Track { var sings: Bool { mode != .items && mode != .song } }
+extension Track {
+    var sings: Bool { mode != .items && mode != .song }
+    /// 音の高さに意味があるか
+    var melodic: Bool { mode == .tune || mode == .speed || (mode == .synth && synth.tone != .drums) }
+}
 
 extension Project {
     private func reach(_ from: Set<UUID>, back: Bool) -> Set<UUID> {

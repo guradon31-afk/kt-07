@@ -41,13 +41,14 @@ struct Clip: Codable, Hashable, Identifiable {
 }
 
 enum PlayMode: String, Codable, CaseIterable, Identifiable {
-    case tune, speed, oneShot, song, items
+    case tune, speed, oneShot, synth, song, items
     var id: String { rawValue }
     var label: String {
         switch self {
         case .tune: return "音程合わせ（声質を保つ）"
         case .speed: return "再生速度で音程を変える"
         case .oneShot: return "そのまま鳴らす（打楽器）"
+        case .synth: return "シンセで鳴らす（素材なし）"
         case .song: return "曲をそのまま流す"
         case .items: return "音声トラック（アイテムを並べる）"
         }
@@ -93,6 +94,7 @@ struct Track: Codable, Equatable, Identifiable {
     var fadeOn = false          // トラック共通のフェードを全アイテム・全音符に使う
     var fadeIn = Fade(), fadeOut = Fade()
     var video = TrackVideo()
+    var synth = Synth()
     var voiceOf: UUID?          // 歌詞から並べたトラックなら、もとのMIDIトラック
     var sends: [Send] = []
     var toMaster = true         // マスターへも出す

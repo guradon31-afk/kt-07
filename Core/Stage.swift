@@ -253,6 +253,7 @@ extension Project {
     /// 映像を出せる素材を使っているか
     func hasFilm(_ t: Track) -> Bool {
         func ok(_ id: UUID?) -> Bool { clips.first { $0.id == id }.map { film($0) != nil } ?? false }
+        if t.mode == .synth { return false }
         if t.mode != .items { return ok(t.clip) }
         let own = Set(objects.map(\.id))
         return t.items.contains { i in !own.contains(i.id) && (ok(i.take.clip) || media.first { $0.id == i.take.media }?.hasVideo == true) }
@@ -277,6 +278,7 @@ extension Project {
                 let f = k.reverse ? high - at : from + at
                 out.append(Cue(start: i.start, end: i.start + i.length, note: i.start + i.length, index: 0, media: id, from: f, speed: k.reverse ? -sp : sp, low: low, high: high, loop: i.item.loop))
             }
+        case .synth: return []
         case .song:
             guard let c = clips.first(where: { $0.id == t.clip }), let f = film(c) else { return [] }
             let s = Swift.max(0, t.offset), skip = Swift.max(0, -t.offset)

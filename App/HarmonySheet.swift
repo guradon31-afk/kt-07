@@ -6,7 +6,7 @@ struct HarmonySheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var plan = HarmonyPlan()
     @State private var guess: MusicKey?
-    private var usable: Bool { track.mode == .items ? !track.items.isEmpty : track.mode == .tune || track.mode == .speed ? !track.notes.isEmpty : false }
+    private var usable: Bool { track.mode == .items ? !track.items.isEmpty : track.melodic ? !track.notes.isEmpty : false }
     var body: some View {
         NavigationStack {
             Form {
