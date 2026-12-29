@@ -189,6 +189,8 @@ func root(_ e: VoiceEdit, _ f0: [Double]) -> Double? {
 struct RawClip: Codable, Hashable { var media: UUID; var start: Double; var vowel: Double; var end: Double; var root: Double }
 
 extension Clip {
+    /// 音程がまだ検出されていない（初期値のまま）
+    var unheard: Bool { root == 60 && vowel == start }
     /// 編集用に、加工前の範囲へ戻した形
     var unbaked: Clip {
         guard let raw else { return self }

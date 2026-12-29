@@ -14,7 +14,7 @@ struct PitchTrack {
 func detectPitch(_ x: [Float], low: Double = 65, high: Double = 1100) -> PitchTrack {
     let win = 1024, maxLag = Int(sampleRate / low), minLag = Int(sampleRate / high)
     let count = x.count / PitchTrack.hop + 1
-    var out = [Double](repeating: 0, count: count)
+    var out = [Double](repeating: 0, count: count), rough = out, loud = 0
     var d = [Float](repeating: 0, count: maxLag + 2)
     let pad = win / 2 + maxLag / 2 + 2
     let padded = [Float](repeating: 0, count: pad) + x + [Float](repeating: 0, count: pad + win + maxLag)
@@ -24,6 +24,7 @@ func detectPitch(_ x: [Float], low: Double = 65, high: Double = 1100) -> PitchTr
             var energy: Float = 0
             for j in 0..<win { energy += p[s + j] * p[s + j] }
             if energy / Float(win) < 1e-6 { continue }
+            loud += 1
             var sum: Float = 0
             d[0] = 1
             for lag in 1...(maxLag + 1) {
@@ -40,11 +41,32 @@ func detectPitch(_ x: [Float], low: Double = 65, high: Double = 1100) -> PitchTr
                 }
                 lag += 1
             }
-            guard best > 1 else { continue }
-            let a = Double(d[best - 1]), b = Double(d[best]), c = Double(d[best + 1])
-            let q = a - 2 * b + c
-            out[i] = sampleRate / (Double(best) + (q > 1e-9 ? (a - c) / (2 * q) : 0))
+            func exact(_ k: Int) -> Double {
+                let a = Double(d[k - 1]), b = Double(d[k]), c = Double(d[k + 1]), q = a - 2 * b + c
+                return sampleRate / (Double(k) + (q > 1e-9 ? (a - c) / (2 * q) : 0))
+            }
+            if best > 1 { out[i] = exact(best); rough[i] = out[i]; continue }
+            // はっきりしない所の候補。一番深い谷に近いもののうち、最も短い周期を選ぶ
+            var low = minLag
+            for k in minLag...maxLag where d[k] < d[low] { low = k }
+            guard d[low] < 0.4 else { continue }
+            for k in minLag...low where d[k] <= d[low] + 0.05 && d[k] <= d[k - 1] && d[k] <= d[k + 1] {
+                var t = k                               // その近くで一番深い所に合わせる
+                for j in k...min(maxLag, k + k / 6) where d[j] < d[t] { t = j }
+                rough[i] = exact(t); break
+            }
         }
+    }
+    // BGMやノイズが混ざってほとんど見つからないときだけ、続いている候補を使う
+    if loud >= 8, out.reduce(0, { $0 + ($1 > 0 ? 1 : 0) }) * 7 < loud {
+        var keep = [Double](repeating: 0, count: count), from = 0
+        for i in 0...count {
+            let joined = i > from && i < count && rough[i] > 0 && rough[i - 1] > 0 && abs(12 * log2(rough[i] / rough[i - 1])) < 1
+            if joined { continue }
+            if i - from >= 8, rough[from] > 0 { for k in from..<i { keep[k] = rough[k] } }
+            from = i
+        }
+        out = keep
     }
     // 1コマだけの飛びを中央値で除く
     var f = out

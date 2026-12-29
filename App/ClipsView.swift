@@ -39,6 +39,8 @@ struct ClipsView: View {
                 }
             }
             Section("切り出した素材") {
+                let unknown = editor.project.clips.filter { $0.raw == nil && $0.unheard }
+                if !unknown.isEmpty { Button("音程が未検出の素材をまとめて検出（\(unknown.count)個）", systemImage: "waveform.badge.magnifyingglass") { Task { await editor.hearClips(unknown.map(\.id)) } }.disabled(editor.busy) }
                 ForEach(editor.project.clips) { c in
                     Button { editing = c } label: {
                         HStack {
@@ -86,10 +88,13 @@ struct ClipsView: View {
 struct ClipEditor: View {
     let editor: Editor
     @State var clip: Clip
-    let auto: Bool                   // 開いたときに音程を検出する
-    init(editor: Editor, clip: Clip, auto: Bool = false) {
-        self.editor = editor; self.auto = auto
-        _clip = State(initialValue: clip.unbaked)
+    @State private var ownRoot: Bool             // 音程を手で決めた（または検出済みで保存した）
+    @State private var ownVowel: Bool
+    @State private var heard: String?            // 検出を終えた範囲
+    init(editor: Editor, clip: Clip) {
+        self.editor = editor
+        let c = clip.unbaked, known = !c.unheard
+        _clip = State(initialValue: c); _ownRoot = State(initialValue: known); _ownVowel = State(initialValue: known)
     }
     @Environment(\.dismiss) private var dismiss
     @State private var shaping = false
@@ -123,10 +128,11 @@ struct ClipEditor: View {
                     nudge("終わり", \.end, .red)
                     HStack {
                         Button("元の音を聞く") { play(nil) }
-                        Button("自動検出") { detect() }.buttonStyle(.borderedProminent)
+                        Button("検出し直す") { ownRoot = false; ownVowel = false; heard = nil; Task { await detect() } }.buttonStyle(.borderedProminent)
                         if working { ProgressView() }
                     }.buttonStyle(.bordered)
-                    Knob(title: "元の音程（\(noteName(Int(clip.root.rounded())))）", value: $clip.root, range: 24...96, format: "%.2f")
+                    Knob(title: "元の音程（\(noteName(Int(clip.root.rounded())))）", value: Binding(get: { clip.root }, set: { clip.root = $0; ownRoot = true }), range: 24...96, format: "%.2f")
+                    Text(ownRoot ? "手で決めた音程、または保存済みの音程です" : "音程は自動で検出しています。範囲を変えると検出し直します").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Stepper("試す音: \(noteName(note))", value: $note, in: 24...96)
                         Button("鳴らす") { play(note) }.buttonStyle(.bordered)
@@ -154,10 +160,13 @@ struct ClipEditor: View {
             .task {
                 span = min(total, max(2, (clip.end - clip.start) * 2))
                 left = clamp(clip.start - span * 0.2)
-                if auto { detect() }
                 if let p = editor.peaks[clip.media] { peaks = p; return }
                 guard let url else { return }
                 do { peaks = try await MediaIO.peaks(url, duration: total) } catch { self.error = error.localizedDescription }
+            }
+            .task(id: "\(clip.start) \(clip.end)") {
+                try? await Task.sleep(for: .milliseconds(350))
+                if !Task.isCancelled { await detect() }
             }
             .task(id: clip.start) {
                 guard let url, media?.hasVideo == true else { return }
@@ -174,7 +183,7 @@ struct ClipEditor: View {
         let gap = 0.01
         switch which {
         case 0: clip.start = max(0, min(v, clip.end - gap)); clip.vowel = max(clip.vowel, clip.start)
-        case 1: clip.vowel = max(clip.start, min(v, clip.end - gap))
+        case 1: ownVowel = true; clip.vowel = max(clip.start, min(v, clip.end - gap))
         default: clip.end = min(total, max(v, clip.start + gap)); clip.vowel = min(clip.vowel, clip.end - gap)
         }
     }
@@ -239,17 +248,21 @@ struct ClipEditor: View {
         }
     }
 
-    private func detect() {
-        guard let url else { return }
-        let c = clip; working = true; error = nil
-        Task {
-            defer { working = false }
-            do {
-                let a = try await Task.detachedValue { analyze(try await MediaIO.decode(url, from: c.start, to: c.end).mono) }
-                guard let root = a.root else { error = "はっきりした音程が見つかりません。声が伸びている所を含めてください"; return }
-                clip.root = root; clip.vowel = min(c.end - 0.01, c.start + a.vowel); note = Int(root.rounded())
-            } catch { self.error = error.localizedDescription }
-        }
+    private func detect() async {
+        guard let url, !(ownRoot && ownVowel) else { return }
+        // 長い範囲は、先頭の30秒だけを調べる
+        let c = clip, key = "\(c.start) \(c.end)", end = min(c.end, c.start + 30)
+        guard heard != key else { return }
+        working = true; error = nil
+        defer { working = false }
+        do {
+            let a = try await Task.detachedValue { analyze(try await MediaIO.decode(url, from: c.start, to: end).mono) }
+            guard clip.start == c.start, clip.end == c.end else { return }
+            heard = key
+            guard let root = a.root else { error = "はっきりした音程が見つかりません。声が伸びている所を含めるか、「元の音程」を手で合わせてください"; return }
+            if !ownRoot { clip.root = root; note = max(24, min(96, Int(root.rounded()))) }
+            if !ownVowel { clip.vowel = min(c.end - 0.01, c.start + a.vowel) }
+        } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
 
     private func play(_ pitch: Int?) {

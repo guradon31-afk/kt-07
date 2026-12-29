@@ -147,6 +147,24 @@ final class Editor {
         edit { put(c, &$0) }
         return true
     }
+    /// 音程を調べずに保存されていた素材を、まとめて検出する
+    func hearClips(_ ids: [UUID]) async {
+        busy = true; defer { busy = false }
+        var found: [UUID: ClipAnalysis] = [:]
+        for c in project.clips where ids.contains(c.id) {
+            guard let m = project.media.first(where: { $0.id == c.media }) else { continue }
+            let url = dir.appendingPathComponent(m.file), a = c.start, b = min(c.end, c.start + 30)
+            if let r = try? await Task.detachedValue({ analyze(try await MediaIO.decode(url, from: a, to: b).mono) }), r.root != nil { found[c.id] = r }
+        }
+        edit { p in
+            for i in p.clips.indices {
+                guard let a = found[p.clips[i].id], let root = a.root else { continue }
+                p.clips[i].root = root
+                p.clips[i].vowel = min(p.clips[i].end - 0.01, p.clips[i].start + a.vowel)
+            }
+        }
+        message = found.count == ids.count ? "\(found.count)個の音程を検出しました" : "\(found.count)個の音程を検出しました。残りの\(ids.count - found.count)個は、はっきりした音程がありませんでした"
+    }
     private func put(_ c: Clip, _ p: inout Project) {
         if let i = p.clips.firstIndex(where: { $0.id == c.id }) { p.clips[i] = c } else { p.clips.append(c) }
         // もう使っていない加工済みの音を一覧から外す（ファイルは次に開いたとき消す）

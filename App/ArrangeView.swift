@@ -69,7 +69,7 @@ struct ArrangeView: View {
             }
         }
         .sheet(item: $sheet) { s in ItemSheet(editor: editor, ids: s.ids) }
-        .sheet(item: $cutting) { c in ClipEditor(editor: editor, clip: c, auto: true) }
+        .sheet(item: $cutting) { c in ClipEditor(editor: editor, clip: c) }
         .sheet(item: $settings) { t in TrackSettings(editor: editor, id: t.id) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
         .sheet(item: $fx) { t in EffectsSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }

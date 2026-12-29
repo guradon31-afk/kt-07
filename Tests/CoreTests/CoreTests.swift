@@ -74,6 +74,12 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(a.root ?? 0, m, accuracy: 0.05)
         }
         XCTAssertNil(analyze((0..<20000).map { _ in Float.random(in: -0.5...0.5) }).root)
+        // 雑音に埋もれた声でも見つける
+        for m in [48.0, 57, 67] {
+            var x = [Float]()
+            for i in 0..<48000 { let t = Double(i) / 48000; var v = 0.0; for h in 1...6 { v += sin(2 * .pi * hz(m) * Double(h) * t) / Double(h) }; x.append(Float(v * 0.2) + Float.random(in: -0.2...0.2)) }
+            XCTAssertEqual(analyze(x).root ?? 0, m, accuracy: 0.3)
+        }
     }
     func testVowel() {
         let noise = (0..<4800).map { _ in Float.random(in: -0.2...0.2) }
