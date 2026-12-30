@@ -143,7 +143,7 @@ final class CoreTests: XCTestCase {
     func testRender() throws {
         var p = Project(name: ""); p.tempo[0].bpm = 120
         var t = Track(name: "a"); t.notes = [Note(beat: 1, length: 1, pitch: 60), Note(beat: 2, length: 2, pitch: 67)]
-        t.fx.comp = true; t.fx.high = 3
+        t.fx.comp = true; t.fx.eq.bands[4].gain = 3
         let x = tone(0.3) { _ in 200 }
         let s = renderTrack(t, p, voice: Voice(x, vowelSeconds: 0, root: midi(200)), song: nil)
         XCTAssertEqual(s.l.count, 96960, accuracy: 2)

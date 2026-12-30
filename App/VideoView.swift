@@ -649,7 +649,7 @@ struct ObjectSheet: View {
                 Toggle("動画の音も鳴らす", isOn: bind(\.sound))
                 if o.sound {
                     Knob(title: "音量（dB）", value: bind(\.volume), range: -40...12)
-                    NavigationLink { EffectsSheet(fx: Binding(get: { editor.item(id)?.fx ?? Effects() }, set: { v in editor.editItems([id]) { $0.fx = v } })).navigationTitle("音のエフェクト") } label: { LabeledContent("音のエフェクト（FX）", value: editor.item(id)?.fx?.active == true ? "使用中" : "なし") }
+                    NavigationLink { EffectsSheet(fx: Binding(get: { editor.item(id)?.fx ?? Effects() }, set: { v in editor.editItems([id]) { $0.fx = v } }), scope: editor.project.tracks.first { $0.items.contains { $0.id == id } }.map { EQScope(editor: editor, track: $0.id) }).navigationTitle("音のエフェクト") } label: { LabeledContent("音のエフェクト（FX）", value: editor.item(id)?.fx?.active == true ? "使用中" : "なし") }
                     Text("この音は「配置」画面の「映像レイヤー\(o.layer)の音」にも出ていて、どちらで動かしても連動します").font(.caption).foregroundStyle(.secondary)
                 }
             }

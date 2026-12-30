@@ -527,6 +527,15 @@ final class Editor {
         }
     }
     private func load(_ ids: [UUID]) { player.load(ids.map { cache.stems[$0]?.stem ?? Bank(Stem()) }); loaded = ids; lastLoad = Date(); player.prefetch() }
+    /// 今の再生位置の手前で鳴っていた、そのトラックの音（左右を混ぜたもの）
+    func heard(_ id: UUID, _ n: Int) -> [Float] {
+        var l = [Float](repeating: 0, count: n), r = l
+        guard let b = cache.stems[id]?.stem else { return l }
+        let end = Int(player.seconds * sampleRate), from = max(0, end - n)
+        l.withUnsafeMutableBufferPointer { a in r.withUnsafeMutableBufferPointer { c in _ = b.mix(a.baseAddress!, c.baseAddress!, at: from, frames: n, 0.5, 0.5) } }
+        for i in l.indices { l[i] += r[i] }
+        return l
+    }
     /// 全部できるのを待たずに、できたトラックから鳴らせるようにする
     private func early(_ p: Project) {
         guard busy, !playing || loaded.isEmpty, Date().timeIntervalSince(lastLoad) > 0.7, p.tracks.map(\.id) == project.tracks.map(\.id) else { return }

@@ -29,7 +29,7 @@ struct ItemSheet: View {
                     place(i)
                     fades(i)
                     Section("エフェクト") {
-                        NavigationLink { EffectsSheet(fx: Binding(get: { items.first?.fx ?? Effects() }, set: { v in editor.editItems(ids) { $0.fx = v } })).navigationTitle("このアイテムのエフェクト") } label: { LabeledContent("FX", value: i.fx?.active == true ? "使用中" : "なし") }
+                        NavigationLink { EffectsSheet(fx: Binding(get: { items.first?.fx ?? Effects() }, set: { v in editor.editItems(ids) { $0.fx = v } }), scope: project.tracks.first { $0.items.contains { $0.id == i.id } }.map { EQScope(editor: editor, track: $0.id) }).navigationTitle("このアイテムのエフェクト") } label: { LabeledContent("FX", value: i.fx?.active == true ? "使用中" : "なし") }
                     }
                     options(i)
                     takes(i)

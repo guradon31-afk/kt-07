@@ -58,9 +58,7 @@ enum PlayMode: String, Codable, CaseIterable, Identifiable {
 
 struct Effects: Codable, Hashable {
     var kero = Kero()           // 音程の自動補正
-    var lowCut = 20.0           // Hz（20以下で無効）
-    var low = 0.0, mid = 0.0, high = 0.0   // dB
-    var midFreq = 1500.0
+    var eq = EQ()
     var attack = 0.0            // 出だしの強さ（-100〜100%）
     var sustain = 0.0           // 余韻の強さ（-100〜100%）
     var ott = OTT()

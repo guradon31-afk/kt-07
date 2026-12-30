@@ -45,7 +45,7 @@ final class ChainTests: XCTestCase {
         XCTAssertEqual(FX.tidy([.reverb, .eq, .reverb], FX.standard).prefix(3), [.kero, .reverb, .eq]); XCTAssertEqual(Set(FX.tidy([], FX.standard)), Set(FX.allCases))
         var o = FX.standard; o.shift(.kero, -1); XCTAssertEqual(o, FX.standard); o.shift(.kero, 1); XCTAssertEqual(o.prefix(2), [.eq, .kero])
         // 歪ませてから削るか、削ってから歪ませるかで結果が変わる
-        var e = Effects(); e.lowCut = 400; e.shock.amount = 100
+        var e = Effects(); e.eq.bands = [Band(kind: .highPass, freq: 400, width: EQ.round)]; e.shock.amount = 100
         func go(_ a: [FX]) -> [Float] { e.order = a; var l = tone(0.5) { _ in 110 }, r: [Float]? = nil; e.apply(&l, &r); return l }
         XCTAssertNotEqual(go([.eq, .shock]), go([.shock, .eq]))
         // 前の版の設定を引き継ぐ
