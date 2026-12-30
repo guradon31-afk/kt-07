@@ -70,10 +70,13 @@ private struct EQPanel: View {
         HStack(spacing: 12) {
             Toggle("使う", isOn: $eq.on).labelsHidden()
             Menu {
-                Button("標準（5バンド）") { load(EQ.five) }
-                Button("11バンド") { load(EQ.eleven) }
-                Button("声の低音を切る") { load([Band(kind: .highPass, freq: 120, width: EQ.round), Band(freq: 300, gain: -2, width: 1.4), Band(freq: 3000, gain: 2, width: 1.4), Band(kind: .highShelf, freq: 9000, gain: 1.5, width: EQ.round)]) }
-                Button("電話の声") { load([Band(kind: .highPass, freq: 400, width: EQ.round), Band(kind: .highPass, freq: 400, width: EQ.round), Band(freq: 1500, gain: 6), Band(kind: .lowPass, freq: 3200, width: EQ.round), Band(kind: .lowPass, freq: 3200, width: EQ.round)]) }
+                Section("パート別") { ForEach(EQ.parts.indices, id: \.self) { i in Button(EQ.parts[i].name) { load(EQ.parts[i].bands) } } }
+                Section("基本") {
+                    Button("標準（5バンド）") { load(EQ.five) }
+                    Button("11バンド") { load(EQ.eleven) }
+                    Button("声の低音を切る") { load([Band(kind: .highPass, freq: 120, width: EQ.round), Band(freq: 300, gain: -2, width: 1.4), Band(freq: 3000, gain: 2, width: 1.4), Band(kind: .highShelf, freq: 9000, gain: 1.5, width: EQ.round)]) }
+                    Button("電話の声") { load([Band(kind: .highPass, freq: 400, width: EQ.round), Band(kind: .highPass, freq: 400, width: EQ.round), Band(freq: 1500, gain: 6), Band(kind: .lowPass, freq: 3200, width: EQ.round), Band(kind: .lowPass, freq: 3200, width: EQ.round)]) }
+                }
             } label: { Label("プリセット", systemImage: "list.bullet") }
             Spacer()
             if let e = scope?.editor { Button(e.playing ? "停止" : "再生", systemImage: e.playing ? "stop.fill" : "play.fill") { e.toggle() }.labelStyle(.iconOnly) }

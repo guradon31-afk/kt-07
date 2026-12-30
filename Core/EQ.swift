@@ -43,6 +43,23 @@ struct EQ: Codable, Hashable {
     static let five = [Band(kind: .lowShelf, freq: 100, width: round), Band(freq: 300, width: 1.4), Band(freq: 1000, width: 1.4), Band(freq: 3000, width: 1.4), Band(kind: .highShelf, freq: 8000, width: round)]
     static let eleven = [58.0, 145, 245, 440, 870, 1500, 2400, 3900, 5700, 9500, 14_500].map { Band(freq: $0) }
 
+    /// 2つ重ねて、1つより急に切る
+    private static func steep(_ k: Band.Kind, _ f: Double) -> [Band] { [0.5412, 1.3066].map { (q: Double) -> Band in Band(kind: k, freq: f, width: 2 * asinh(1 / (2 * q)) / log(2)) } }
+    /// a〜bの間をならして上げ下げする
+    private static func zone(_ a: Double, _ b: Double, _ db: Double) -> Band { Band(freq: (a * b).squareRoot().rounded(), gain: db, width: log2(b / a)) }
+    /// パートごとの出発点
+    static let parts: [(name: String, bands: [Band])] = [
+        ("原曲・伴奏（声の場所を空ける）", [zone(400, 2000, -5)]),
+        ("原曲・伴奏（バスドラも空ける）", [zone(40, 200, -6), zone(400, 2000, -5)]),
+        ("セリフ・声", steep(.highPass, 270) + [Band(kind: .highShelf, freq: 10_000, gain: 2, width: round)]),
+        ("リード", steep(.highPass, 250) + [Band(kind: .highShelf, freq: 10_000, gain: 2, width: round)]),
+        ("パッド・アルペジオ", steep(.highPass, 250) + [zone(400, 2000, -2.5), Band(kind: .highShelf, freq: 10_000, gain: 1, width: round)]),
+        ("ベース", [Band(kind: .highPass, freq: 35, width: round), Band(kind: .lowPass, freq: 6000, width: round)]),
+        ("バスドラム（低音を控えめに）", [Band(kind: .lowShelf, freq: 90, gain: -4, width: round)]),
+        ("クラップ・スネア", steep(.highPass, 150)),
+        ("ハイハット", steep(.highPass, 500) + [Band(kind: .highShelf, freq: 8000, gain: 3, width: round)]),
+    ]
+
     var works: Bool { on && (gain != 0 || bands.contains(where: \.works)) }
     /// その高さを何dB変えるか
     func curve(_ hz: [Double]) -> [Double] {
