@@ -69,4 +69,22 @@ final class CarveTests: XCTestCase {
         var t = Track(name: "t", mode: .items); t.items = [Item(beat: 0, length: 1, takes: [Take(name: "c", clip: c.id)])]; p.tracks = [t]; XCTAssertEqual(p.shownMedia.count, 3); p.tracks = []
         p.clips = []; p.dropUnused(); XCTAssertEqual(p.media.map(\.name), ["元"])
     }
+    func testCopyPaste() {
+        var p = Project(name: "a"); let m = Media(name: "m", file: "m", duration: 9, hasVideo: false), v = Media(name: "v", file: "v", duration: 9, hasVideo: true); p.media = [v, m]
+        p.media[1].origin = v.id; let c = Clip(name: "c", media: m.id, start: 0, vowel: 0, end: 1); p.clips = [c]
+        func item(_ b: Double) -> Item { Item(beat: b, length: 2, takes: [Take(name: "c", clip: c.id)]) }
+        p.tracks = ["a", "b", "c", "midi"].map { Track(name: $0, mode: .items) }; p.tracks[3].mode = .tune; let id = p.tracks.map(\.id)
+        p.tracks[0].items = [item(4)]; p.tracks[1].items = [item(5), item(20)]; p.tracks[0].items[0].lock = true
+        let ids: Set = [p.tracks[0].items[0].id, p.tracks[1].items[0].id], h = p.copied(ids)!; XCTAssertEqual(h.count, 2); XCTAssertEqual(h.length, 3); XCTAssertEqual(h.media.count, 2)
+        // 同じ段に、間隔を保って入る
+        var q = p; let n = q.paste(h, at: 10, selected: id[0]); XCTAssertEqual(n.count, 2); XCTAssertTrue(n.isDisjoint(with: ids)); XCTAssertEqual(q.tracks[0].items.map(\.beat), [4, 10]); XCTAssertEqual(q.tracks[1].items.map(\.beat), [5, 20, 11]); XCTAssertFalse(q.tracks[0].items[1].lock); XCTAssertEqual(q.media, p.media)
+        // 1段下を選べば、1段下から入る
+        q = p; _ = q.paste(h, at: 0, selected: id[1]); XCTAssertEqual(q.tracks[1].items.last?.beat, 0); XCTAssertEqual(q.tracks[2].items.map(\.beat), [1])
+        // 下がMIDIなら、元のトラックに入る
+        q = p; _ = q.paste(h, at: 0, selected: id[2]); XCTAssertEqual(q.tracks[2].items.map(\.beat), [0]); XCTAssertEqual(q.tracks[1].items.last?.beat, 1); XCTAssertTrue(q.tracks[3].items.isEmpty)
+        // ほかのプロジェクトへ。素材も一緒に入る
+        var o = Project(name: "o"); XCTAssertEqual(o.paste(h, at: 2, selected: nil).count, 2); XCTAssertEqual(o.tracks.map(\.name), ["a", "b"]); XCTAssertEqual(Set(o.media.map(\.id)), [m.id, v.id]); XCTAssertEqual(o.clips, [c]); _ = o.paste(h, at: 9, selected: o.tracks[0].id); XCTAssertEqual(o.media.count, 2); XCTAssertEqual(o.tracks.count, 2)
+        // 範囲だけ
+        let r = p.copied([], track: id[1], range: 6...8)!; XCTAssertEqual(r.length, 2); XCTAssertEqual(r.rows[0].items.map(\.beat), [0]); XCTAssertEqual(r.rows[0].items[0].length, 1); XCTAssertNil(p.copied([])); XCTAssertNil(p.copied([], track: id[2], range: 0...9))
+    }
 }

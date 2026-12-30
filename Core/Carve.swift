@@ -93,6 +93,60 @@ extension Project {
     }
 }
 
+// MARK: 音声のコピーと貼り付け
+
+/// コピーした音声。ほかのプロジェクトにも貼れるように、使っている素材の控えも持つ
+struct Copied {
+    struct Row { var down: Int; var from: UUID; var shell: Track; var items: [Item] }      // down は一番上のトラックから何段下か
+    var rows: [Row], length: Double
+    var media: [Media], clips: [Clip]
+    var count: Int { rows.reduce(0) { $0 + $1.items.count } }
+}
+extension Project {
+    /// 選んだ音声を写し取る。選んでいなければ、track の range の中だけを写し取る
+    func copied(_ ids: Set<UUID>, track: UUID? = nil, range: ClosedRange<Double>? = nil) -> Copied? {
+        var rows: [Copied.Row] = [], top: Int?, start = 0.0, end = 0.0
+        for (k, t) in tracks.enumerated() {
+            var list = t.items.filter { ids.contains($0.id) }
+            if ids.isEmpty, let r = range, t.id == track { var open = t; for i in open.items.indices { open.items[i].lock = false }; list = parted(open, r, nil).inItems; start = r.lowerBound; end = r.upperBound }
+            if list.isEmpty { continue }
+            if top == nil { top = k }
+            var shell = t; shell.items = []; shell.notes = []; shell.sends = []; shell.solo = false; shell.film = nil; shell.voiceOf = nil
+            rows.append(Copied.Row(down: k - top!, from: t.id, shell: shell, items: list))
+        }
+        let all = rows.flatMap(\.items); guard !all.isEmpty else { return nil }
+        if !ids.isEmpty { start = all.map(\.beat).min()!; end = all.map { $0.beat + $0.length }.max()! }
+        for r in rows.indices { for i in rows[r].items.indices { rows[r].items[i].beat -= start } }
+        // 使っている素材と、その元ファイル
+        let takes = all.flatMap { $0.takes + ($0.voice.map { [$0.before] } ?? []) }, used = Set(takes.compactMap(\.clip)), parts = clips.filter { used.contains($0.id) }
+        var need = Set(takes.compactMap(\.media)).union(all.compactMap { $0.voice?.raw.media }).union(sources(of: parts).map(\.id))
+        need.formUnion(media.filter { need.contains($0.id) }.compactMap(\.origin))
+        return Copied(rows: rows, length: end - start, media: media.filter { need.contains($0.id) }, clips: parts)
+    }
+    /// at 拍に貼り付ける。一番上の段は selected のトラックに入れ、ほかの段はその下へ。音声を置けない所は、元のトラックか新しいトラックに入れる。貼ったものの番号を返す
+    mutating func paste(_ c: Copied, at: Double, selected: UUID?) -> Set<UUID> {
+        let haveMedia = Set(media.map(\.id)), haveClips = Set(clips.map(\.id))
+        media += c.media.filter { !haveMedia.contains($0.id) }; clips += c.clips.filter { !haveClips.contains($0.id) }
+        let base = tracks.firstIndex { $0.id == selected } ?? c.rows.first.flatMap { r in tracks.firstIndex { $0.id == r.from } }
+        var ids: Set<UUID> = [], taken: Set<UUID> = []
+        for r in c.rows {
+            func fits(_ k: Int) -> Bool { tracks.indices.contains(k) && tracks[k].mode == .items && !taken.contains(tracks[k].id) && (tracks[k].film == nil || tracks[k].id == r.from) }
+            var k: Int
+            if let b = base, fits(b + r.down) { k = b + r.down }
+            else if let o = tracks.firstIndex(where: { $0.id == r.from }), fits(o) { k = o }
+            else { tracks.append(r.shell.twin("")); k = tracks.count - 1 }
+            taken.insert(tracks[k].id)
+            tracks[k].items += r.items.map { i -> Item in
+                // 歌詞との結び付きは外す。並べ直しても、貼ったものは消えない
+                var n = i; n.id = UUID(); n.beat += at; n.sung = nil; n.lock = false
+                for t in n.takes.indices { n.takes[t].id = UUID() }
+                ids.insert(n.id); return n
+            }
+        }
+        return ids
+    }
+}
+
 // MARK: 素材のフォルダとライブラリ
 
 struct Shelved: Identifiable { var folder: String?; var clips: [Clip]; var id: String { folder ?? "" } }

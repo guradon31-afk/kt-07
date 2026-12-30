@@ -243,6 +243,32 @@ final class Editor {
         }
         picked = ids
     }
+    /// 選んだ音声をコピーする。選んでいなければ、選択中のトラックの範囲の中
+    func copyPicked(cut: Bool = false) {
+        let ids = picked
+        guard let c = project.copied(ids, track: selected, range: range) else { message = "コピーしたい音声を選ぶか、目盛りをなぞって範囲を決めてください"; return }
+        ClipBoard.shared.hold(c, dir)
+        // 続けて貼るとき、同じ段に入るようにする
+        if let t = c.rows.first?.from { selected = t }
+        if cut { if ids.isEmpty { carve(.erase) } else { deletePicked() } }
+        message = nil
+    }
+    /// 赤い線の位置に貼り付け、線を貼ったものの終わりへ進める
+    func paste() {
+        guard let c = ClipBoard.shared.item, let from = ClipBoard.shared.dir else { return }
+        do {
+            let have = Set(project.media.map(\.id))
+            for m in c.media where !have.contains(m.id) {
+                let to = dir.appendingPathComponent(m.file)
+                if !FileManager.default.fileExists(atPath: to.path) { try FileManager.default.copyItem(at: from.appendingPathComponent(m.file), to: to) }
+            }
+        } catch { message = "コピー元のファイルが見つかりません。もう一度コピーしてください"; return }
+        let at = project.beat(player.seconds); var new: Set<UUID> = []
+        edit { new = $0.paste(c, at: at, selected: selected) }
+        picked = new
+        if let t = project.tracks.first(where: { $0.items.contains { new.contains($0.id) } }) { selected = t.id }
+        if !playing { seek(project.seconds(at + c.length)) }
+    }
     /// 操作の対象。選択がなければ、選択中トラックのアイテム
     private func targets(_ p: Project) -> Set<UUID> {
         picked.isEmpty ? Set((track(selected)?.items ?? []).map(\.id)) : picked
@@ -603,4 +629,12 @@ final class Editor {
             }
         } catch { message = error.localizedDescription; return nil }
     }
+}
+
+/// コピーした音声の置き場所。プロジェクトを開き直しても残る（アプリを終えると消える）
+@MainActor @Observable final class ClipBoard {
+    static let shared = ClipBoard()
+    private(set) var item: Copied?
+    @ObservationIgnored private(set) var dir: URL?
+    func hold(_ c: Copied, _ d: URL) { item = c; dir = d }
 }

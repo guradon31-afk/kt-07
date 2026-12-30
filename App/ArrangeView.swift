@@ -232,6 +232,7 @@ struct ArrangeView: View {
                 act("設定", "slider.horizontal.3", !editor.picked.isEmpty) { sheet = Sheet(ids: editor.picked) }
                 act("分割", "scissors") { editor.splitPicked() }
                 more("切り抜き", "crop") {
+                    Button("切り取る（貼り付けられます）", systemImage: "scissors") { editor.copyPicked(cut: true) }.disabled(editor.picked.isEmpty && editor.range == nil)
                     Section(editor.range == nil ? "先に上の目盛りをなぞって範囲を決めてください" : "選んだ範囲を") {
                         Button("残して、ほかを消す", systemImage: "crop") { editor.carve(.keep) }
                         Button("消す", systemImage: "eraser") { editor.carve(.erase) }
@@ -245,6 +246,8 @@ struct ArrangeView: View {
                     Button("選んだものの長さを範囲にする", systemImage: "arrow.left.and.right") { editor.rangeFromPicked() }
                 }
                 act("声の加工", "waveform.and.mic", editor.picked.count == 1) { if let id = editor.picked.first { Task { voice = await editor.voiceDraft(id) } } }
+                act("コピー", "doc.on.doc", !editor.picked.isEmpty || editor.range != nil) { editor.copyPicked() }
+                act("貼り付け", "doc.on.clipboard", ClipBoard.shared.item != nil) { editor.paste() }
                 act("複製", "plus.square.on.square", !editor.picked.isEmpty) { editor.duplicatePicked() }
                 act("削除", "trash", !editor.picked.isEmpty) { editor.deletePicked() }
                 more("調べる", "ear") {
@@ -337,6 +340,7 @@ struct ArrangeView: View {
         if editor.picked.isEmpty, editor.range != nil, editor.track(editor.selected)?.sings == true { return "範囲の中の音符は、なぞるとまとめて動きます。「切り抜き」で残す・消す・別トラックへ" }
         if boxMode { return "囲んで選択、タップで追加・解除。右上の点線で元に戻る" }
         if !editor.picked.isEmpty { return "\(editor.picked.count)個選択中：" + (mode == .slip ? "ドラッグで、位置はそのまま中の音だけをずらす" : "そのままドラッグで移動、両端で\(stretching ? "伸縮" : "範囲")、上の角でフェード") }
+        if let c = ClipBoard.shared.item { return "コピー中：\(c.count)個。トラックを選んで赤い線を合わせ、「貼り付け」" }
         return "音声をタップして選ぶとドラッグで動かせます。左端の≡をなぞるとトラックの並べ替え"
     }
 
