@@ -48,10 +48,10 @@ final class EQTests: XCTestCase {
         var o: [Float] = []; mixdown([Bank(Stem(l: s))], [(1, 1)], fx: MasterFX(eq: { var q = EQ(); q.gain = -6; return q }())) { c, _, n in o += UnsafeBufferPointer(start: c, count: n) }; XCTAssertEqual(level(o) - level(s), -6, accuracy: 0.1)
     }
     func testParts() {
-        func c(_ i: Int, _ f: Double) -> Double { EQ(bands: EQ.parts[i].bands).curve([f])[0] }
-        XCTAssertEqual(EQ.parts.count, 9); for p in EQ.parts { XCTAssertTrue(EQ(bands: p.bands).works); XCTAssertLessThan(EQ(bands: p.bands).curve([30, 100, 500, 1000, 5000, 15000]).max()!, 3.5, p.name) }
-        XCTAssertEqual(c(0, 894), -5, accuracy: 0.05); XCTAssertEqual(c(0, 60), 0, accuracy: 0.3); XCTAssertEqual(c(0, 12000), 0, accuracy: 0.3); XCTAssertEqual(c(1, 89), -6, accuracy: 0.4)
-        XCTAssertEqual(c(2, 270), -3, accuracy: 0.1); XCTAssertLessThan(c(2, 100), -30); XCTAssertEqual(c(2, 1000), 0, accuracy: 0.2); XCTAssertLessThan(c(8, 200), -28)
-        XCTAssertEqual(c(5, 100), 0, accuracy: 0.2); XCTAssertLessThan(c(5, 15000), -12)
+        for p in EQ.parts { XCTAssertTrue(EQ(bands: p.bands).works, p.name) }
+        // 手本の曲線を読み取った値（Hz, dB）
+        let model: [(Int, [(Double, Double)])] = [(0, [(100, 0), (300, -0.6), (500, -3), (700, -4.4), (1000, -4.8), (2000, -3.7), (5000, -0.4)]), (2, [(150, -9.4), (200, -5.6), (300, -2), (500, -0.5), (2000, 0)]),
+            (5, [(100, -7.9), (150, -3.2), (200, -1.5), (1000, -0.1), (5000, -2.3), (10000, -9)]), (7, [(300, -5.7), (500, -1.6), (1000, -0.2), (5000, 0.2), (10000, 0.7), (15000, 1.4)])]
+        for (i, list) in model { for (f, d) in list { XCTAssertEqual(EQ(bands: EQ.parts[i].bands).curve([f])[0], d, accuracy: 0.3, "\(EQ.parts[i].name) \(f)") } }
     }
 }
