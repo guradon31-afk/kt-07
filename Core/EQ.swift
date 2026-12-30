@@ -65,6 +65,56 @@ struct EQ: Codable, Hashable {
     init(bands: [Band] = EQ.five) { self.bands = bands }
 }
 
+/// 再生しながら使うイコライザー。値が変わったら短い時間でなめらかに移るので、動かしている間も雑音が出ない。処理中にメモリを確保しない
+final class EQUnit {
+    private static let kinds = 5, every = 32
+    // 点ごとに b0 b1 b2 a1 a2。最後の1つは全体の音量
+    private let goal, now: UnsafeMutablePointer<Double>
+    private let state: UnsafeMutablePointer<Double>
+    private let live: UnsafeMutablePointer<Bool>
+    private let count = Band.most * EQUnit.kinds + 1
+    init(_ e: EQ = EQ()) {
+        goal = .allocate(capacity: count); now = .allocate(capacity: count); state = .allocate(capacity: Band.most * 4); live = .allocate(capacity: 2)
+        goal.initialize(repeating: 0, count: count); now.initialize(repeating: 0, count: count); state.initialize(repeating: 0, count: Band.most * 4); live.initialize(repeating: false, count: 2)
+        set(e); reset()
+    }
+    deinit { goal.deallocate(); now.deallocate(); state.deallocate(); live.deallocate() }
+    func set(_ e: EQ) {
+        for i in 0..<Band.most {
+            let b = e.on && i < e.bands.count && e.bands[i].works ? e.bands[i].filter : nil, p = goal + i * Self.kinds
+            p[0] = b?.b0 ?? 1; p[1] = b?.b1 ?? 0; p[2] = b?.b2 ?? 0; p[3] = b?.a1 ?? 0; p[4] = b?.a2 ?? 0
+        }
+        goal[count - 1] = e.on ? pow(10, e.gain / 20) : 1
+        if !live[1] { settle() }                    // まだ鳴らしていなければ、すぐその値にする
+    }
+    private func settle() { now.update(from: goal, count: count); state.update(repeating: 0, count: Band.most * 4) }
+    func reset() { settle(); live[1] = false }
+    @inline(__always) private func plain(_ p: UnsafeMutablePointer<Double>) -> Bool { p[0] == 1 && p[1] == 0 && p[2] == 0 && p[3] == 0 && p[4] == 0 }
+
+    func process(_ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ n: Int) {
+        live[1] = true
+        var at = 0
+        while at < n {
+            let m = min(Self.every, n - at)
+            for i in 0..<count { let d = goal[i] - now[i]; now[i] = abs(d) < 1e-7 ? goal[i] : now[i] + d * 0.12 }
+            for i in 0..<Band.most {
+                let c = now + i * Self.kinds, z = state + i * 4
+                if plain(c) { z[0] = 0; z[1] = 0; z[2] = 0; z[3] = 0; continue }
+                let b0 = c[0], b1 = c[1], b2 = c[2], a1 = c[3], a2 = c[4]
+                for k in at..<(at + m) {
+                    let x = Double(l[k]), y = b0 * x + z[0], u = Double(r[k]), v = b0 * u + z[2]
+                    z[0] = b1 * x - a1 * y + z[1]; z[1] = b2 * x - a2 * y
+                    z[2] = b1 * u - a1 * v + z[3]; z[3] = b2 * u - a2 * v
+                    l[k] = Float(y); r[k] = Float(v)
+                }
+            }
+            let g = now[count - 1]
+            if g != 1 { let f = Float(g); for k in at..<(at + m) { l[k] *= f; r[k] *= f } }
+            at += m
+        }
+    }
+}
+
 extension Biquad {
     /// その高さの音を何dB変えるか
     func db(at hz: Double) -> Double {

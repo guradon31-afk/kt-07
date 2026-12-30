@@ -335,13 +335,14 @@ struct MasterSheet: View {
     }
     private func isOn(_ x: FX) -> Bool {
         let p = editor.project
-        switch x { case .ott: return p.ott.on; case .shock: return !p.shock.isOff; case .peak: return p.peak.on; default: return p.max.on }
+        switch x { case .eq: return p.eq.works; case .ott: return p.ott.on; case .shock: return !p.shock.isOff; case .peak: return p.peak.on; default: return p.max.on }
     }
     var body: some View {
         Form {
             OrderSection(order: bind(\.masterOrder), all: FX.master, isOn: isOn)
             ForEach(FX.tidy(editor.project.masterOrder, FX.master)) { x in
                 switch x {
+                case .eq: EQSection(eq: bind(\.eq), scope: EQScope(editor: editor, track: nil))
                 case .ott: OTTSection(o: bind(\.ott))
                 case .shock: ShockSection(shock: bind(\.shock))
                 case .peak: PeakSection(peak: bind(\.peak))

@@ -101,11 +101,12 @@ enum FX: String, Codable, CaseIterable, Identifiable {
     static let standard: [FX] = [.kero, .eq, .attack, .comp, .ott, .chorus, .reverb, .shock, .peak, .max]
     /// 音圧を上げてから響きを足す。声を前に出すときの並び
     static let voice: [FX] = [.kero, .eq, .attack, .comp, .ott, .shock, .peak, .chorus, .reverb, .max]
-    static let master: [FX] = [.ott, .shock, .peak, .max]
-    /// 重複や抜けを直す。後の版で増えた効果は最後に入る（音程の補正だけは最初）
+    static let master: [FX] = [.eq, .ott, .shock, .peak, .max]
+    /// 重複や抜けを直す。後の版で増えた効果は最後に入る（音程の補正とイコライザーは最初）
     static func tidy(_ a: [FX], _ all: [FX]) -> [FX] {
         var out: [FX] = []
-        for x in (a.contains(.kero) ? a : [.kero] + a) + all where all.contains(x) && !out.contains(x) { out.append(x) }
+        let first: [FX] = [.kero, .eq].filter { !a.contains($0) }
+        for x in first + a + all where all.contains(x) && !out.contains(x) { out.append(x) }
         return out
     }
 }
@@ -119,28 +120,30 @@ extension Array where Element == FX {
 
 /// マスターの設定
 struct MasterFX: Equatable {
-    var ott = OTT(), shock = Shock(), peak = Peak(), max = LoudMax(), order = FX.master
-    var isOn: Bool { ott.on || !shock.isOff || peak.on || max.on }
+    var eq = EQ(), ott = OTT(), shock = Shock(), peak = Peak(), max = LoudMax(), order = FX.master
+    var isOn: Bool { eq.works || ott.on || !shock.isOff || peak.on || max.on }
     var latency: Int { (peak.on ? PeakUnit.latency : 0) + MaxUnit.latency(max) }
 }
 
 /// マスターの処理。再生と書き出しで共用する
 final class MasterBus {
+    let eq = EQUnit()
     private let ott = OTTUnit(), shock = ShockChain(), peak = PeakUnit(), top = MaxUnit()
-    private let order = UnsafeMutablePointer<Int>.allocate(capacity: 4)
-    init(_ m: MasterFX = MasterFX()) { order.initialize(repeating: 0, count: 4); set(m) }
+    private let order = UnsafeMutablePointer<Int>.allocate(capacity: 5)
+    init(_ m: MasterFX = MasterFX()) { order.initialize(repeating: 0, count: 5); set(m) }
     deinit { order.deallocate() }
     func set(_ m: MasterFX) {
-        ott.set(m.ott); shock.set(m.shock); peak.set(m.peak); top.set(m.max)
+        eq.set(m.eq); ott.set(m.ott); shock.set(m.shock); peak.set(m.peak); top.set(m.max)
         for (i, x) in FX.tidy(m.order, FX.master).enumerated() { order[i] = FX.master.firstIndex(of: x)! }
     }
-    func reset() { ott.reset(); shock.reset(); peak.reset(); top.reset() }
+    func reset() { eq.reset(); ott.reset(); shock.reset(); peak.reset(); top.reset() }
     func process(_ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ n: Int) {
-        for i in 0..<4 {
+        for i in 0..<5 {
             switch order[i] {
-            case 0: ott.process(l, r, n)
-            case 1: shock.process(l, r, n)
-            case 2: peak.process(l, r, n)
+            case 0: eq.process(l, r, n)
+            case 1: ott.process(l, r, n)
+            case 2: shock.process(l, r, n)
+            case 3: peak.process(l, r, n)
             default: top.process(l, r, n)
             }
         }

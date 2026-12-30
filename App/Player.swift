@@ -10,6 +10,9 @@ private final class Shared {
     let loop = UnsafeMutablePointer<Int>.allocate(capacity: 2)     // 始まりと終わり。終わりが0なら繰り返さない
     let limiter = Limiter()
     let bus = MasterBus()
+    static let kept = 16_384
+    let tail = UnsafeMutablePointer<Float>.allocate(capacity: kept)      // 最後に鳴らした音（成分の表示用）
+    let spot = UnsafeMutablePointer<Int>.allocate(capacity: 1)
     let master = UnsafeMutablePointer<Float>.allocate(capacity: 1)
     var stems: [Bank] = []                 // エンジン停止中だけ差し替える
     init() {
@@ -17,9 +20,10 @@ private final class Shared {
         meters.initialize(repeating: 0, count: Self.maxTracks + 1)
         position.initialize(to: 0)
         master.initialize(to: 1)
+        tail.initialize(repeating: 0, count: Self.kept); spot.initialize(to: 0)
         loop.initialize(repeating: 0, count: 2)
     }
-    deinit { gains.deallocate(); meters.deallocate(); position.deallocate(); loop.deallocate(); master.deallocate() }
+    deinit { gains.deallocate(); meters.deallocate(); position.deallocate(); loop.deallocate(); master.deallocate(); tail.deallocate(); spot.deallocate() }
 
     func render(_ frames: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>) {
         var done = 0
@@ -47,6 +51,9 @@ private final class Shared {
         bus.process(l, r, frames)
         for i in 0..<frames { l[i] *= m; r[i] *= m; limiter.process(&l[i], &r[i]); top = max(top, abs(l[i]), abs(r[i])) }
         meters[Self.maxTracks] = max(top, meters[Self.maxTracks] * 0.85)
+        let w = spot.pointee
+        for i in 0..<frames { tail[(w + i) % Self.kept] = (l[i] + r[i]) * 0.5 }
+        spot.pointee = (w + frames) % Self.kept
         position.pointee = at + frames
     }
 }
@@ -128,6 +135,10 @@ final class Player {
             }
         }
     }
+    /// マスターから出た最後のn個
+    func heard(_ n: Int) -> [Float] { let w = shared.spot.pointee, K = Shared.kept; return (0..<n).map { (i: Int) -> Float in shared.tail[(w + K * 2 - n + i) % K] } }
+    /// 指で動かしている間の値を、保存を待たずに鳴らす
+    func setEQ(_ e: EQ) { shared.bus.eq.set(e) }
     func setGains(_ g: [(Float, Float)], master: Float, fx: MasterFX) {
         shared.master.pointee = master; shared.bus.set(fx)
         for (i, v) in g.prefix(Shared.maxTracks).enumerated() { shared.gains[i * 2] = v.0; shared.gains[i * 2 + 1] = v.1 }

@@ -28,4 +28,23 @@ final class EQTests: XCTestCase {
         XCTAssertEqual(s.decibels([], at: [100]), [-160])
         let hz = (0..<160).map { 20 * pow(1000, Double($0) / 159) }, w = s.decibels(tone(9000, 8192), at: hz); XCTAssertEqual(w.max()!, -20, accuracy: 1.6); XCTAssertEqual(hz[w.indices.max { w[$0] < w[$1] }!], 9000, accuracy: 300)
     }
+    func testMaster() throws {
+        // 再生用の処理は、まとめて計算したときと同じ音になる
+        var e = EQ(); e.bands[1].gain = 6; e.bands[4].gain = -4; e.gain = 1.5; e.bands.append(Band(kind: .highPass, freq: 80, width: EQ.round))
+        let x = (0..<48000).map { _ in Float.random(in: -0.1...0.1) }; var a = x, b: [Float]? = x; e.apply(&a, &b)
+        func run(_ u: EQUnit, _ x: [Float]) -> [Float] {
+            var l = x, r = x, at = 0
+            while at < x.count { let n = min(441, x.count - at); l.withUnsafeMutableBufferPointer { p in r.withUnsafeMutableBufferPointer { q in u.process(p.baseAddress! + at, q.baseAddress! + at, n) } }; at += n }
+            XCTAssertEqual(l, r); return l
+        }
+        let gap: Float = zip(run(EQUnit(e), x), a).map { abs($0 - $1) }.max()!; XCTAssertLessThan(gap, 1e-5); XCTAssertEqual(run(EQUnit(), x), x)
+        // 鳴らしている途中で大きく変えても、音が飛ばない
+        let s = tone(200), u = EQUnit(), one = run(u, s); var h = EQ(); h.bands[1] = Band(freq: 200, gain: 24, width: 0.3); u.set(h); let two = run(u, s); u.set(EQ()); let three = run(u, s), all = one + two + three
+        let jump: Float = zip(all.dropFirst(), all).map { abs($0 - $1) }.max()!, most: Float = 0.0503; XCTAssertLessThan(jump, most); XCTAssertEqual(level(two) - level(s), 24, accuracy: 0.1); XCTAssertEqual(level(three), level(s), accuracy: 0.01)
+        // 前の版の並びでは最初に入る
+        XCTAssertEqual(FX.tidy([.shock, .ott, .peak, .max], FX.master), [.eq, .shock, .ott, .peak, .max])
+        var p = Project(name: "a"); p.eq = e; XCTAssertEqual(p.masterFX.eq, e); XCTAssertTrue(p.masterFX.isOn); XCTAssertEqual(try decodeProject(JSONEncoder().encode(p)), p)
+        var j = try JSONSerialization.jsonObject(with: JSONEncoder().encode(p)) as! [String: Any]; j["eq"] = nil; XCTAssertEqual(try decodeProject(JSONSerialization.data(withJSONObject: j)).eq, EQ())
+        var o: [Float] = []; mixdown([Bank(Stem(l: s))], [(1, 1)], fx: MasterFX(eq: { var q = EQ(); q.gain = -6; return q }())) { c, _, n in o += UnsafeBufferPointer(start: c, count: n) }; XCTAssertEqual(level(o) - level(s), -6, accuracy: 0.1)
+    }
 }

@@ -119,6 +119,7 @@ struct Project: Codable, Equatable, Identifiable {
     var clips: [Clip] = []
     var tracks: [Track] = []
     var master = 0.0
+    var eq = EQ()               // マスターのイコライザー
     var ott = OTT()             // マスターのOTT
     var shock = Shock()         // マスターの音圧アップ
     var peak = Peak()           // マスターのリミッター
@@ -164,8 +165,8 @@ struct Project: Codable, Equatable, Identifiable {
     }
 
     var masterFX: MasterFX {
-        get { MasterFX(ott: ott, shock: shock, peak: peak, max: max, order: masterOrder) }
-        set { ott = newValue.ott; shock = newValue.shock; peak = newValue.peak; max = newValue.max; masterOrder = newValue.order }
+        get { MasterFX(eq: eq, ott: ott, shock: shock, peak: peak, max: max, order: masterOrder) }
+        set { eq = newValue.eq; ott = newValue.ott; shock = newValue.shock; peak = newValue.peak; max = newValue.max; masterOrder = newValue.order }
     }
     /// マスター音量。音圧アップの後に掛かる
     var masterGain: Float { Float(pow(10, master / 20)) }

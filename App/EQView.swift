@@ -1,7 +1,10 @@
 import SwiftUI
 
-/// 音の成分を見せるための、鳴っているトラック
-struct EQScope { let editor: Editor; let track: UUID }
+/// 音の成分を見せるための、鳴っているトラック。nilならマスター
+struct EQScope {
+    let editor: Editor; let track: UUID?
+    func heard(_ n: Int) -> [Float] { track.map { editor.heard($0, n) } ?? editor.player.heard(n) }
+}
 
 /// エフェクト画面の中のイコライザー。動かしている間は手元で描き、指が止まったら音に反映する
 struct EQSection: View {
@@ -21,6 +24,7 @@ struct EQSection: View {
                     try? await Task.sleep(for: .milliseconds(200))
                     if !Task.isCancelled { send() }
                 }
+                .onChange(of: draft) { _, d in if let s = scope, s.track == nil { s.editor.player.setEQ(d) } }
                 .onDisappear { send() }
                 .onChange(of: eq) { _, new in if new != sent { sent = new; draft = new; pick = min(pick, max(0, new.bands.count - 1)) } }
                 .fullScreenCover(isPresented: $wide) {
@@ -30,7 +34,7 @@ struct EQSection: View {
                             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完了") { send(); wide = false } } }
                     }.preferredColorScheme(.dark)
                 }
-        } header: { Text("イコライザー") } footer: { Text("番号の点を動かして、高さと量を決めます。2本指で幅、空いた所を2回タップで点を追加、点を2回タップで0dBに戻します") }
+        } header: { Text("イコライザー") } footer: { Text("番号の点を動かして、高さと量を決めます。2本指で幅、空いた所を2回タップで点を追加、点を2回タップで0dBに戻します" + (scope.map { $0.track == nil } == true ? "。マスターは、動かしている間も音が変わります" : "")) }
     }
     private func send() { if draft != sent { sent = draft; eq = draft } }
 }
@@ -245,7 +249,7 @@ private struct EQGraph: View {
 
     /// 上端が0dB、真ん中が-60dB
     private func sound(_ ctx: GraphicsContext, _ s: EQScope, _ now: Date, _ w: Double, _ h: Double) {
-        let v = trace.next(s.editor.heard(s.track, 8192), now, moving: s.editor.playing); var p = Path()
+        let v = trace.next(s.heard(8192), now, moving: s.editor.playing); var p = Path()
         for (i, d) in v.enumerated() {
             let q = CGPoint(x: Self.place(Trace.hz[i], w), y: min(h + 2, -d / 120 * h))
             if i == 0 { p.move(to: q) } else { p.addLine(to: q) }
