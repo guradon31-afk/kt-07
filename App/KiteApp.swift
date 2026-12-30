@@ -90,6 +90,7 @@ struct EditorHost: View {
 struct EditorView: View {
     let editor: Editor
     @State private var tab = 0
+    @State private var filming = false
     @State private var exported: URL?
     private let clock = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
     var body: some View {
@@ -117,7 +118,15 @@ struct EditorView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("取り消す", systemImage: "arrow.uturn.backward") { editor.undo() }.disabled(!editor.canUndo)
                 Button("やり直す", systemImage: "arrow.uturn.forward") { editor.redo() }.disabled(!editor.canRedo)
-                Button("書き出す", systemImage: "square.and.arrow.up") { Task { exported = await editor.export() } }
+                Menu("書き出す", systemImage: "square.and.arrow.up") {
+                    Button("全部をWAVで", systemImage: "waveform") { Task { exported = await editor.export() } }
+                    Button(editor.range == nil ? "選んだ範囲をWAVで（範囲がありません）" : "選んだ範囲をWAVで（\(editor.rangeText)）", systemImage: "arrow.left.and.right") { let r = editor.range; Task { exported = await editor.export(range: r) } }.disabled(editor.range == nil)
+                    Button("選んだ音声だけをWAVで", systemImage: "square.dashed") {
+                        let i = editor.pickedItems; guard let a = i.map(\.beat).min(), let b = i.map({ $0.beat + $0.length }).max(), b > a else { return }
+                        let ids = editor.picked; Task { exported = await editor.export(range: a...b, only: ids) }
+                    }.disabled(editor.picked.isEmpty)
+                    Button("動画（MP4）…", systemImage: "film") { filming = true }
+                }
             }
         }
         .onReceive(clock) { _ in editor.tick() }
@@ -126,6 +135,7 @@ struct EditorView: View {
         .alert("お知らせ", isPresented: Binding(get: { editor.message != nil }, set: { if !$0 { editor.message = nil } })) {
             Button("OK") {}
         } message: { Text(editor.message ?? "") }
+        .sheet(isPresented: $filming) { FilmSheet(editor: editor) }
         .sheet(isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
             VStack(spacing: 20) {
                 Text("WAVを書き出しました").font(.headline)

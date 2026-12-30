@@ -18,6 +18,12 @@ void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const d
 typedef struct { double bright, contrast, saturation, hue, ty, tu, tv, ku, kv, range, soft; int mono, key, blur, mosaic; } kp_look;
 /// 色や輪郭の効果。dは同じ大きさで、抜き色を使うときは透明度も用意しておく
 void kp_paint(kp_image s, const kp_look *k, kp_image d);
+/// 画面全体のゆがみ。中心からの距離 r（対角線の半分がおよそ1.15）の点に、元の atan(lens·r)/lens·shrink の点を映す。lensが0ならただの拡大縮小
+/// blur と swirl は、中心へ向かう向きと回る向きに、どこまでの点を混ぜるか。gain は明るさ
+typedef struct { double cx, cy, lens, shrink, turn, blur, swirl, gain; } kp_warp;
+/// 2回に分けて混ぜる。step 0で sからd、step 1で もう一度 sからd。kp_smears が0なら step 0だけでよい
+int kp_smears(const kp_warp *k);
+void kp_bend(kp_image s, const kp_warp *k, int step, kp_image d, int index, int count);
 /// 色に透明度を掛けたRGBAを取り込む
 void kp_alpha(const uint8_t *rgba, int stride, kp_image d);
 /// 2つの波形の似ている度合い

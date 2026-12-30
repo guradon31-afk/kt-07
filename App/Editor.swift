@@ -413,7 +413,40 @@ final class Editor {
         return put(o, seconds: m.still ? 3 : m.duration)
     }
 
+    /// 赤い線に一番近い映像の切れ目に、場面の切り替えを置く
+    func putCross(_ k: Cross.Kind) -> UUID {
+        let p = project, now = p.beat(player.seconds), at = p.seam(now, within: 1.5) ?? now, t = p.seconds(at), half = k == .lens ? 1.0 : 0.5
+        var o = VisualObject(name: k.label, kind: .cross); o.cross.kind = k
+        o.beat = p.beat(max(0, t - half)); o.length = p.beat(t + half) - o.beat; o.cross.cut = t < half ? max(0.05, t / (t + half)) : 0.5
+        // 今ある映像より手前に置く
+        let end = o.beat + o.length, under = p.objects.filter { $0.beat < end && $0.beat + $0.length > o.beat }.map(\.layer).max() ?? 0
+        o.layer = min(100, under + 1)
+        edit { $0.objects.append(o) }
+        return o.id
+    }
+    func snapCross(_ id: UUID) {
+        let p = project; guard let o = object(id) else { return }
+        let a = p.seconds(o.beat), n = p.seconds(o.beat + o.length) - a, now = a + n * o.cross.cut
+        guard let at = p.seam(p.beat(now), within: 5) else { message = "近くに映像の切れ目がありません"; return }
+        let s = max(0, p.seconds(at) - n * o.cross.cut)
+        editObject(id) { $0.beat = p.beat(s); $0.length = p.beat(s + n) - $0.beat }
+    }
+
     // MARK: 時間範囲とループ
+
+    /// 範囲の始まりか終わりを、赤い線に合わせる
+    func markRange(start: Bool) {
+        let b = project.beat(player.seconds), last = max(project.beat(length), b + 1)
+        if start {
+            var to: Double = last
+            if let r = range, r.upperBound > b + 0.05 { to = r.upperBound }
+            setRange(b...max(b + 0.05, to))
+        } else {
+            var a: Double = 0
+            if let r = range, r.lowerBound < b - 0.05 { a = r.lowerBound }
+            guard b > a + 0.05 else { message = "赤い線を、始まりより後ろに動かしてください"; return }; setRange(a...b) }
+    }
+    var rangeText: String { range.map { String(format: "%.1f〜%.1f秒", project.seconds($0.lowerBound), project.seconds($0.upperBound)) } ?? "" }
 
     func setRange(_ r: ClosedRange<Double>?) { range = r; if r == nil { looping = false }; updateLoop() }
     func toggleLoop() {
@@ -611,19 +644,21 @@ final class Editor {
         catch { message = "読み込めませんでした: \(error.localizedDescription)"; return nil }
     }
 
-    func export() async -> URL? {
+    /// range（拍）を渡すとその間だけ、only を渡すとその音声だけを書き出す
+    func export(range: ClosedRange<Double>? = nil, only: Set<UUID>? = nil) async -> URL? {
         busy = true; defer { busy = false }
-        let p = project, old = cache
+        let p = only.map { project.only($0) } ?? project, old = cache
+        let part = range.map { (r: ClosedRange<Double>) -> Range<Int> in let a = Int((project.seconds(r.lowerBound) * sampleRate).rounded()); return a..<max(a + 1, Int((project.seconds(r.upperBound) * sampleRate).rounded())) }
         do {
             return try await Task.detachedValue {
                 let c = try await renderAll(p, old)
                 let banks = p.tracks.map { c.stems[$0.id]?.stem ?? Bank(Stem()) }, gains = p.gains()
                 let frames = zip(banks, gains).filter { $0.1.0 > 0 || $0.1.1 > 0 }.map { $0.0.count }.max() ?? 0
                 guard frames > 0 else { throw AppError("鳴っているトラックがありません") }
-                let safe = p.name.replacingOccurrences(of: "/", with: "-")
+                let safe = p.name.replacingOccurrences(of: "/", with: "-") + (part.map { String(format: "_%.1f-%.1f秒", Double($0.lowerBound) / sampleRate, Double($0.upperBound) / sampleRate) } ?? "")
                 let url = FileManager.default.temporaryDirectory.appendingPathComponent((safe.isEmpty ? "mix" : safe) + ".wav")
-                let out = try WavWriter(url, frames: frames)
-                try mixdown(banks, gains, master: p.masterGain, fx: p.masterFX) { l, r, n in try Task.checkCancellation(); try out.add(l, r, n) }
+                let out = try WavWriter(url, frames: part?.count ?? frames)
+                try mixdown(banks, gains, master: p.masterGain, fx: p.masterFX, range: part) { l, r, n in try Task.checkCancellation(); try out.add(l, r, n) }
                 try out.close()
                 return url
             }

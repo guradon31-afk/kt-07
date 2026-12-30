@@ -115,6 +115,48 @@ void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const d
     plane(d.v, d.w / 2, d.h / 2, s.v, ha, s.w / 2, s.h / 2, n, bx, cl, opacity, blend, true, a, b);
 }
 
+namespace {
+const int SMEAR = 8;                // 1回に混ぜる点の数。2回で64点ぶんになめらかになる
+/// 外にはみ出した所は、鏡のように折り返す
+inline float fold(float v, float n) { if (v >= 0 && v <= n) return v; v = std::fabs(v); float t = 2 * n; if (v > t) v = std::fmod(v, t); return v > n ? t - v : v; }
+void bend(const uint8_t *s, uint8_t *d, int w, int h, double cx, double cy, double unit, const kp_warp &k, const std::vector<float> &table, float per, int step, bool color, int from, int to) {
+    const bool smear = kp_smears(&k) != 0; const int n = smear ? SMEAR : 1;
+    float co[SMEAR], si[SMEAR], q[SMEAR];
+    for (int i = 0; i < n; i++) {
+        double u = smear ? (step == 0 ? double(i) / (SMEAR * SMEAR) : double(i) / SMEAR) : 0, a = (step == 0 ? k.turn : 0) + k.swirl * u;
+        q[i] = float(std::exp(-k.blur * u)); co[i] = float(std::cos(a)); si[i] = float(std::sin(a));
+    }
+    const float mx = float(w - 1), my = float(h - 1), X = float(cx * w - 0.5), Y = float(cy * h - 0.5), inv = float(1 / unit), gain = step == 0 ? float(k.gain) : 1.f, zero = color ? 128.f : 16.f; const int last = int(table.size()) - 2;
+    for (int y = from; y < to; y++) {
+        uint8_t *o = d + size_t(y) * w; const float py = float(y) - Y;
+        for (int x = 0; x < w; x++) {
+            const float px = float(x) - X, r = step == 0 ? std::sqrt(px * px + py * py) * inv : 0; float sum = 0;
+            for (int i = 0; i < n; i++) {
+                float f = q[i];
+                if (step == 0) { float t = r * q[i] * per; int j = std::min(last, int(t)); f *= table[size_t(j)] + (table[size_t(j) + 1] - table[size_t(j)]) * std::min(1.f, t - float(j)); }
+                float u = fold(X + (px * co[i] - py * si[i]) * f, mx), v = fold(Y + (px * si[i] + py * co[i]) * f, my);
+                int a = std::min(w - 2, int(u)), b = std::min(h - 2, int(v)); float fx = u - float(a), fy = v - float(b);
+                const uint8_t *p = s + size_t(b) * w + a;
+                float g = float(p[0]) + (float(p[1]) - float(p[0])) * fx, e = float(p[w]) + (float(p[w + 1]) - float(p[w])) * fx;
+                sum += g + (e - g) * fy;
+            }
+            o[x] = uint8_t(std::max(0.f, std::min(255.f, (sum / float(n) - zero) * gain + zero + 0.5f)));
+        }
+    }
+}
+}
+int kp_smears(const kp_warp *k) { return k->blur > 0.004 || std::fabs(k->swirl) > 0.002; }
+void kp_bend(kp_image s, const kp_warp *k, int step, kp_image d, int index, int count) {
+    if (d.w < 4 || d.h < 4) return;
+    // 距離ごとの縮み方を、先に表にしておく
+    std::vector<float> t(2050); const float per = 1024;
+    for (size_t i = 0; i < t.size(); i++) { double r = double(i) / per, a = k->lens * r; t[i] = float((a > 1e-4 ? std::atan(a) / a : 1.0) * k->shrink); }
+    const double unit = std::hypot(double(d.w), double(d.h)) / 2 / 1.147; const int a = d.h / 2 * index / count, b = d.h / 2 * (index + 1) / count;
+    bend(s.y, d.y, d.w, d.h, k->cx, k->cy, unit, *k, t, per, step, false, a * 2, b * 2);
+    bend(s.u, d.u, d.w / 2, d.h / 2, k->cx, k->cy, unit / 2, *k, t, per, step, true, a, b);
+    bend(s.v, d.v, d.w / 2, d.h / 2, k->cx, k->cy, unit / 2, *k, t, per, step, true, a, b);
+}
+
 void kv_dot(const float *a, const float *b, int n, float *o) { float s[8] = {0}; int i = 0; for (; i + 8 <= n; i += 8) for (int k = 0; k < 8; k++) s[k] += a[i + k] * b[i + k]; float t = 0; for (int k = 0; k < 8; k++) t += s[k]; for (; i < n; i++) t += a[i] * b[i]; *o = t; }
 
 void kp_rgba(kp_image s, uint8_t *out, int stride) {

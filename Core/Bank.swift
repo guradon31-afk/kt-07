@@ -105,15 +105,17 @@ final class Bank {
 }
 
 /// 全トラックを混ぜ、少しずつsinkへ渡す
-func mixdown(_ banks: [Bank], _ gains: [(Float, Float)], master: Float = 1, fx: MasterFX = MasterFX(), _ sink: (UnsafePointer<Float>, UnsafePointer<Float>, Int) throws -> Void) rethrows {
+func mixdown(_ banks: [Bank], _ gains: [(Float, Float)], master: Float = 1, fx: MasterFX = MasterFX(), range: Range<Int>? = nil, _ sink: (UnsafePointer<Float>, UnsafePointer<Float>, Int) throws -> Void) rethrows {
     let on = zip(banks, gains).filter { $0.1.0 > 0 || $0.1.1 > 0 }
-    let n = on.map { $0.0.count }.max() ?? 0, B = 8192
+    let end = on.map { $0.0.count }.max() ?? 0, n = range?.upperBound ?? end, B = 8192
     guard n > 0 else { return }
     let l = UnsafeMutablePointer<Float>.allocate(capacity: B), r = UnsafeMutablePointer<Float>.allocate(capacity: B)
     defer { l.deallocate(); r.deallocate() }
     let lim = Limiter(), bus = MasterBus(fx)
     let late = Limiter.look + fx.latency
-    var at = 0, skip = late                 // リミッターの遅れの分は捨てる
+    // 途中から書くときは、少し手前から処理して、つぶれ方や響きをそろえる
+    let from = range.map { max(0, $0.lowerBound - 2 * Int(sampleRate)) } ?? 0
+    var at = from, skip = late + (range?.lowerBound ?? 0) - from        // リミッターの遅れの分は捨てる
     while at < n + late {
         let m = min(B, n + late - at)
         l.update(repeating: 0, count: m); r.update(repeating: 0, count: m)

@@ -153,10 +153,10 @@ final class Filmer {
 
     nonisolated static var folder: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0].appendingPathComponent("exports") }
 
-    func start(_ editor: Editor) {
+    func start(_ editor: Editor, range: ClosedRange<Double>? = nil) {
         guard !running else { return }
         if Scribe.shared.running { error = "耳コピが終わってから書き出してください"; return }
-        let p = editor.project, dir = editor.dir, s = p.video, gate = Scribe.Gate()
+        let p = editor.project, dir = editor.dir, s = p.video, gate = Scribe.Gate(), part = range.map { p.seconds($0.lowerBound)...p.seconds($0.upperBound) }
         self.gate = gate; running = true; paused = false; error = nil; result = nil; stopped = nil; lost = false; done = 0; speed = 0; project = p.id
         if editor.playing { editor.toggle() }
         if !Behind.available { UIApplication.shared.isIdleTimerDisabled = true }
@@ -164,11 +164,11 @@ final class Filmer {
         Task {
             var note = "中止しました", ok = false
             do {
-                let wav = p.tracks.isEmpty ? nil : await editor.export()
+                let wav = p.tracks.isEmpty ? nil : await editor.export(range: range)
                 if wav == nil, let m = editor.message { editor.message = nil; if m != "鳴っているトラックがありません" { throw AppError(m) } }
                 stage = "映像を作っています"
                 let report: @Sendable (Double, Double) -> Void = { v, f in Task { @MainActor in self.move(gate, v, f) } }
-                let url = try await Task.detachedValue { try await film(p, dir, s, wav: wav, gate: gate, report: report) }
+                let url = try await Task.detachedValue { try await film(p, dir, s, part: part, wav: wav, gate: gate, report: report) }
                 result = url; ok = true; note = "書き出しが終わりました"
             } catch is CancellationError {} catch { self.error = error.localizedDescription; note = "失敗しました" }
             running = false; paused = false; UIApplication.shared.isIdleTimerDisabled = false
@@ -189,10 +189,10 @@ final class Filmer {
     }
 }
 
-private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, wav: URL?, gate: Scribe.Gate, report: @escaping @Sendable (Double, Double) -> Void) async throws -> URL {
+private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, part span: ClosedRange<Double>?, wav: URL?, gate: Scribe.Gate, report: @escaping @Sendable (Double, Double) -> Void) async throws -> URL {
     let scene = Stage(p), c = s.encoding
     let sound = try wav.map { try aac($0, kbps: c.audio) }
-    let length = max(scene.length, Double(sound?.samples ?? 0) / sampleRate)
+    let length = span.map { $0.upperBound - $0.lowerBound } ?? max(scene.length, Double(sound?.samples ?? 0) / sampleRate), first = span?.lowerBound ?? 0
     guard !scene.rows.isEmpty else { throw AppError("映すものがありません") }
     guard length > 0, length < 3600 else { throw AppError("長さが0か、1時間を超えています") }
     let frames = max(1, Int((length * Double(s.fps)).rounded(.up)))
@@ -200,7 +200,7 @@ private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, wav: URL?, gate:
     reel.alive = { gate.pass() }
     await reel.open(p.shownMedia, in: dir)
     try FileManager.default.createDirectory(at: Filmer.folder, withIntermediateDirectories: true)
-    let safe = p.name.replacingOccurrences(of: "/", with: "-"), part = Filmer.folder.appendingPathComponent("書き出し中.mp4")
+    let safe = p.name.replacingOccurrences(of: "/", with: "-") + (span.map { String(format: "_%.1f-%.1f秒", $0.lowerBound, $0.upperBound) } ?? ""), part = Filmer.folder.appendingPathComponent("書き出し中.mp4")
     let stats = FileManager.default.temporaryDirectory.appendingPathComponent("stats-\(UUID().uuidString)")
     defer {
         try? FileManager.default.removeItem(at: part)
@@ -221,7 +221,7 @@ private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, wav: URL?, gate:
         for f in 0..<frames {
             if !gate.pass() { throw CancellationError() }
             try autoreleasepool {
-                let layers = scene.layers((Double(f) + 0.5) / Double(s.fps))
+                let layers = scene.layers(first + (Double(f) + 0.5) / Double(s.fps))
                 canvas.fill(s)
                 canvas.draw(layers) { reel.frame($0, cw, ch, wait: true) }
                 if let e = reel.error { throw e }
