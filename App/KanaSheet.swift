@@ -116,7 +116,8 @@ struct KanaSheet: View {
         }
         Section {
             Button("自動で書き起こして切り抜く", systemImage: "text.bubble") { start(auto: true) }.disabled(working || !Hearing.available)
-        } footer: { Text(Hearing.available ? "日本語のセリフを聞き取り、1文字ずつに分けます。初回は認識データのダウンロードがあります" : "自動の書き起こしは、iOS 26以降の対応機種で使えます") }
+            Button("音だけで聞き取って切り抜く", systemImage: "waveform") { start(auto: true, plain: true) }.disabled(working)
+        } footer: { Text((Hearing.available ? "書き起こしは、日本語のセリフを言葉として聞き取ります。初回は認識データのダウンロードがあります。" : "書き起こしは、iOS 26以降の対応機種で使えます。") + "「音だけ」は、叫び声や意味のない言葉など、書き起こしで抜ける声向きです。読みは間違いやすいので、あとで直してください。BGMがあると境目がずれやすくなります") }
         Section {
             TextField("例：こんにちは", text: $typed, axis: .vertical).lineLimit(1...4)
             Button("入力した言葉で切り抜く") { start(auto: false) }.disabled(working || Mora.split(Hearing.reading(typed)).isEmpty)
@@ -131,7 +132,7 @@ struct KanaSheet: View {
                     Text(String(format: "%.1f秒", from + p.start)).font(.caption2).foregroundStyle(.secondary)
                 }
             }.onDelete { phrases.remove(atOffsets: $0) }
-            HStack { Button("この読みで分け直す") { Task { await cut() } }; Spacer(); Button("最初から") { phrases = []; pieces = [] } }.buttonStyle(.borderless).disabled(working)
+            HStack { Button("この読みで分け直す") { again() }; Spacer(); Button("最初から") { phrases = []; pieces = [] } }.buttonStyle(.borderless).disabled(working)
         } header: { Text("聞き取った言葉（ひらがなで直せます）") } footer: { Text("違っている所を直してから分け直すと、境目も正確になります。いらない行は左へ払って消します") }
     }
     private var list: some View {
@@ -157,7 +158,7 @@ struct KanaSheet: View {
         }
     }
 
-    private func start(auto: Bool) {
+    private func start(auto: Bool, plain: Bool = false) {
         let g = Scribe.Gate(); gate = g; working = true; error = nil; pieces = []
         Task {
             defer { working = false }
@@ -172,26 +173,35 @@ struct KanaSheet: View {
                 let url = editor.dir.appendingPathComponent(m.file), a = from, b = end
                 sound = try await Task.detachedValue { try await MediaIO.decode(url, from: a, to: b).mono }
                 if auto {
-                    let x = sound
-                    let found = try await Hearing.phrases(x) { s in Task { @MainActor in stage = s } }
+                    let x = sound; var found: [Phrase] = []
+                    if !plain { found = try await Hearing.phrases(x) { s in Task { @MainActor in stage = s } } }
+                    if !g.pass() { return }
+                    // 言葉として聞き取れなければ、音だけで聞き取る
+                    if found.isEmpty {
+                        stage = "音だけで聞き取っています"; let file = try Self.model
+                        found = try await Task.detachedValue { () async throws -> [Phrase] in try sounds(Self.thin(x), by: Sayer(file)) { _ in g.pass() } }
+                    }
                     if !g.pass() { return }
                     guard !found.isEmpty else { error = "言葉を聞き取れませんでした。範囲を変えるか、ボーカル抽出を使うか、言葉を入力してください"; return }
                     phrases = found
                 } else { phrases = [Phrase(start: 0, end: Double(sound.count) / sampleRate, kana: Hearing.reading(typed))] }
-                await cut()
+                try await cut()
             } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
     }
-    private func cut() async {
-        working = true; stage = "1文字ずつに分けています"; error = nil
-        defer { working = false }
-        let x = sound, p = phrases
-        let out = (try? await Task.detachedValue { () async throws -> [KanaPiece] in
-            // 48kHzを16kHzへ。3つの平均で高い音を抑えてから間引く
-            let n = x.count / 3; var y = [Float](repeating: 0, count: n)
-            for i in 0..<n { y[i] = (x[i * 3] + x[i * 3 + 1] + x[i * 3 + 2]) / 3 }
-            return align(y, p)
-        }) ?? []
+    private static var model: URL { get throws { if let u = Bundle.main.url(forResource: "kana", withExtension: "bin") { return u }; throw AppError("声を分ける部品がありません") } }
+    /// 48kHzを16kHzへ。3つの平均で高い音を抑えてから間引く
+    private nonisolated static func thin(_ x: [Float]) -> [Float] { (0..<(x.count / 3)).map { (i: Int) -> Float in let s: Float = x[i * 3] + x[i * 3 + 1] + x[i * 3 + 2]; return s / 3 } }
+    private func again() {
+        gate = Scribe.Gate(); working = true
+        Task { defer { working = false }; do { try await cut() } catch is CancellationError {} catch { self.error = error.localizedDescription } }
+    }
+    private func cut() async throws {
+        stage = "1文字ずつに分けています"; error = nil
+        let x = sound, p = phrases, g = gate, file = try Self.model
+        let out = try await Task.detachedValue { () async throws -> [KanaPiece] in
+            try align(Self.thin(x), p, by: Sayer(file)) { v in Task { @MainActor in stage = "1文字ずつに分けています \(Int(v * 100))%" }; return g.pass() }
+        }
         pieces = out.filter { $0.end - $0.start > 0.025 && $0.mora.head != "q" }.map { Piece(p: $0) }
         let short = p.count - Set(p.indices.filter { i in out.contains { $0.start >= p[i].start - 0.1 && $0.end <= p[i].end + 0.1 } }).count
         if out.isEmpty { error = "分けられませんでした。範囲が短すぎるか、文字が多すぎます" } else if short > 0 { error = "\(short)行は、長さに対して文字が多すぎるため分けられませんでした" }

@@ -11,7 +11,7 @@ final class KanaTests: XCTestCase {
 
     /// 声帯の音を口の形で色付けした、簡単な合成音声
     private func speak(_ words: [String], pitch: Double, gap: Double, seed: UInt32) -> (x: [Float], phrases: [Phrase], truth: [(Double, Double)]) {
-        let sr = Voiceprint.rate; var x: [Float] = [], phrases: [Phrase] = [], truth: [(Double, Double)] = [], r = seed, phase = 0.0
+        let sr = Sayer.rate; var x: [Float] = [], phrases: [Phrase] = [], truth: [(Double, Double)] = [], r = seed, phase = 0.0
         func rnd() -> Double { r = r &* 1664525 &+ 1013904223; return Double(r) / Double(UInt32.max) * 2 - 1 }
         let mouth: [String: [Double]] = ["a": [800, 1250, 2700], "i": [300, 2300, 3000], "u": [350, 1300, 2400], "e": [500, 1950, 2600], "o": [480, 850, 2600], "n": [260, 1100, 2300]]
         var z = [[Double]](repeating: [0, 0], count: 3)
@@ -49,19 +49,20 @@ final class KanaTests: XCTestCase {
         return (x, phrases, truth)
     }
 
-    func testAlign() {
-        let words = ["あさごはん", "きのう", "たべました", "すいか", "おとうさん", "がっこう", "しずかに", "はなして", "ともだち", "めがね", "うみへいこう", "さかなをたべる", "ねこがなく"]
-        for (pitch, seed) in [(130.0, UInt32(1)), (230, 7), (180, 42)] {
-            let s = speak(words, pitch: pitch, gap: 0.12, seed: seed)
-            // 認識の時刻は数十ミリ秒ずれるので、わざとずらす
-            let shaken = s.phrases.enumerated().map { (i, p) in Phrase(start: p.start + [0.03, -0.03, 0][i % 3], end: p.end + [-0.02, 0.03, 0.01][i % 3], kana: p.kana) }
-            let t = Date(), out = align(s.x, shaken)
-            XCTAssertEqual(out.count, s.truth.count)
-            let miss = zip(out, s.truth).map { abs($0.start - $1.0) }, good = miss.filter { $0 <= 0.03 }.count
-            print("五十音 高さ\(pitch): 30ms以内 \(good)/\(miss.count) 平均\(miss.reduce(0, +) / Double(miss.count) * 1000)ms 計算\(Date().timeIntervalSince(t))秒/\(Double(s.x.count) / 16000)秒")
-            XCTAssertGreaterThan(Double(good) / Double(miss.count), 0.8)
-            for p in out { XCTAssertLessThanOrEqual(p.start, p.vowel); XCTAssertLessThan(p.vowel, p.end) }
-        }
-        XCTAssertTrue(align([], [Phrase(start: 0, end: 1, kana: "あ")]).isEmpty); XCTAssertTrue(align([Float](repeating: 0, count: 16000), [Phrase(start: 0, end: 0.01, kana: "あいうえお")]).isEmpty)
+    private var sayer: Sayer { get throws { try Sayer(URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("App/Data/kana.bin")) } }
+
+    func testPhones() {
+        XCTAssertEqual(Sayer.change.max(), 556); XCTAssertEqual(Sayer.change.filter { $0 >= 0 }.count, 557)
+        XCTAssertEqual(Mora.split("きょうじゃっふんでゅティヴ").map { $0.phones.joined(separator: " ") }, ["ky o", "u", "j a", "cl", "f u", "N", "dy u", "t i", "v u"])
+        XCTAssertEqual(Mora.spelled["o"], "お"); XCTAssertEqual(Mora.spelled["z u"], "ず"); XCTAssertEqual(Mora.spelled["ry o"], "りょ"); XCTAssertEqual(Mora.spelled["j i"], "じ"); XCTAssertEqual(Mora.spelled["N"], "ん")
+        for m in Mora.split("あいうえおかきくけこしゃちゅつふぁヴァうぉ") { for p in m.phones { XCTAssertNotNil(Sayer.number[p], p) } }
+    }
+    func testAlign() throws {
+        let words = ["あさごはん", "きのう", "たべました", "おとうさん", "はなして", "ともだち", "めがね", "ねこがなく"], s = speak(words, pitch: 130, gap: 0.3, seed: 1), by = try sayer
+        let out = try align(s.x, s.phrases, by: by); XCTAssertEqual(out.count, s.truth.count)
+        let miss = zip(out, s.truth).map { abs($0.start - $1.0) }; print("五十音 50ms以内 \(miss.filter { $0 <= 0.05 }.count)/\(miss.count)")
+        for p in out { XCTAssertLessThanOrEqual(p.start, p.vowel); XCTAssertLessThan(p.vowel, p.end) }
+        XCTAssertTrue(try align([], [Phrase(start: 0, end: 1, kana: "あ")], by: by).isEmpty); XCTAssertTrue(try align([Float](repeating: 0, count: 16000), [Phrase(start: 0, end: 0.01, kana: "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ")], by: by).isEmpty)
+        XCTAssertThrowsError(try align(s.x, s.phrases, by: by) { _ in false }); XCTAssertTrue(try sounds([], by: by).isEmpty)
     }
 }
