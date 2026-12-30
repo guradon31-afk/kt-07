@@ -3,7 +3,7 @@ import SwiftUI
 /// 音の成分を見せるための、鳴っているトラック。nilならマスター
 struct EQScope {
     let editor: Editor; let track: UUID?
-    func heard(_ n: Int) -> [Float] { track.map { editor.heard($0, n) } ?? editor.player.heard(n) }
+    @MainActor func heard(_ n: Int) -> [Float] { track.map { editor.heard($0, n) } ?? editor.player.heard(n) }
 }
 
 /// エフェクト画面の中のイコライザー。動かしている間は手元で描き、指が止まったら音に反映する
