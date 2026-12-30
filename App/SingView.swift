@@ -33,8 +33,7 @@ extension Editor {
 
     /// そのアイテムの少し前から少し後までを鳴らす。計算中なら、終わるのを待つ
     func hear(_ i: Item) {
-        hearing?.cancel()
-        player.stopPreview()
+        hush()
         if playing { toggle() }
         hearing = Task {
             try? await Task.sleep(for: .milliseconds(200))
@@ -48,11 +47,49 @@ extension Editor {
         }
     }
     /// 素材だけを元の高さで鳴らす
-    func hear(_ c: Clip) {
-        hearing?.cancel(); if playing { toggle() }
+    func hear(_ c: Clip, toggle: Bool = false) {
         guard let m = project.media.first(where: { $0.id == c.media }) else { return }
-        let url = dir.appendingPathComponent(m.file)
-        hearing = Task { if let x = try? await Task.detachedValue({ try await MediaIO.decode(url, from: c.start, to: c.end).mono }), !Task.isCancelled { try? player.preview(x) } }
+        let url = dir.appendingPathComponent(m.file); listen(c.id, toggle: toggle) { try await MediaIO.decode(url, from: c.start, to: c.end).mono }
+    }
+    /// 元の動画・音声の頭から30秒
+    func hear(_ m: Media) { let url = dir.appendingPathComponent(m.file), e = min(30, m.duration); listen(m.id, toggle: true) { try await MediaIO.decode(url, from: 0, to: e).mono } }
+    /// 試し聞きを止める
+    func hush() { hearing?.cancel(); player.stopPreview(); sounding = nil; soundFrom = nil }
+    /// どれを鳴らしているかを覚えながら鳴らす。toggle なら、鳴っているものをもう一度押すと止まる
+    func listen(_ key: UUID, toggle stop: Bool = true, _ get: @escaping @Sendable () async throws -> [Float]) {
+        let same = sounding == key; hush(); if stop, same { return }
+        if playing { toggle() }
+        sounding = key
+        hearing = Task {
+            guard let x = try? await Task.detachedValue(get), !Task.isCancelled else { if !Task.isCancelled { sounding = nil }; return }
+            do { try player.preview(x) } catch { sounding = nil; message = error.localizedDescription; return }
+            soundFor = Double(x.count) / sampleRate; soundFrom = Date()
+            try? await Task.sleep(for: .seconds(soundFor + 0.05))
+            if !Task.isCancelled { sounding = nil; soundFrom = nil }
+        }
+    }
+}
+
+/// 押すと鳴り、鳴っている間は進み具合の輪と停止の印になるボタン
+struct HearButton: View {
+    let editor: Editor
+    let key: UUID
+    var size = 30.0
+    let act: () -> Void
+    var body: some View {
+        let on = editor.sounding == key
+        Button(action: act) {
+            ZStack {
+                Circle().fill(on ? Color.accentColor : Color(white: 0.28))
+                if on {
+                    TimelineView(.animation) { t in
+                        let p = editor.soundFrom.map { t.date.timeIntervalSince($0) / max(0.05, editor.soundFor) } ?? 0
+                        Circle().trim(from: 0, to: min(1, max(0, p))).stroke(.white, lineWidth: 3).rotationEffect(.degrees(-90)).padding(1.5)
+                    }
+                }
+                Image(systemName: on ? "stop.fill" : "play.fill").font(.system(size: size * 0.42)).foregroundStyle(.white)
+            }.frame(width: size, height: size).contentShape(Circle().inset(by: -6))
+        }.buttonStyle(.plain).accessibilityLabel(on ? "止める" : "聞く")
     }
 }
 

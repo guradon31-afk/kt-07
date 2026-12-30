@@ -12,7 +12,7 @@ struct VoiceDraft: Identifiable {
 struct Guide: Identifiable { var id: UUID; var name: String; var notes: [SentNote] }
 
 /// 作った音をファイルにして、長さを返す
-private func save(_ s: Stereo, _ to: URL) throws -> Double {
+func saveSound(_ s: Stereo, _ to: URL) throws -> Double {
     let w = try WavWriter(to, frames: s.l.count)
     try s.l.withUnsafeBufferPointer { l in try (s.r ?? s.l).withUnsafeBufferPointer { r in if let a = l.baseAddress, let b = r.baseAddress { try w.add(a, b, l.count) } } }
     try w.close()
@@ -46,7 +46,7 @@ extension Editor {
         busy = true; defer { busy = false }
         let file = "made-\(UUID().uuidString).wav", to = dir.appendingPathComponent(file)
         do {
-            let n = try await Task.detachedValue { () async throws -> Double in let s = try await src.wave(); return try save(Stereo(l: s.l, r: s.r), to) }
+            let n = try await Task.detachedValue { () async throws -> Double in let s = try await src.wave(); return try saveSound(Stereo(l: s.l, r: s.r), to) }
             guard n > 0.02 else { message = "短すぎて加工できません"; return nil }
             let m = Media(name: i.take.name, file: file, duration: n, hasVideo: false, made: true)
             return VoiceDraft(id: i.id, clip: Clip(name: i.take.name, media: m.id, start: 0, vowel: min(vowel, n - 0.01), end: n, root: root), url: to, fresh: m, last: n)
@@ -64,7 +64,7 @@ extension Editor {
         do {
             let n = try await Task.detachedValue { () async throws -> Double in
                 let s = try await MediaIO.decode(from, from: a, to: b), t = detectPitch(s.mono), f = e.fill ? t.filled() : t
-                return try save(render(e, s, Voice(s.mono, vowelSeconds: 0, root: base, pitch: f)), to)
+                return try saveSound(render(e, s, Voice(s.mono, vowelSeconds: 0, root: base, pitch: f)), to)
             }
             let made = Media(name: c.name, file: file, duration: n, hasVideo: false, made: true), raw = RawClip(media: d.clip.media, start: a, vowel: d.clip.vowel, end: b, root: d.clip.root)
             var note: UUID?

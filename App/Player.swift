@@ -133,13 +133,18 @@ final class Player {
         for (i, v) in g.prefix(Shared.maxTracks).enumerated() { shared.gains[i * 2] = v.0; shared.gains[i * 2 + 1] = v.1 }
     }
     func stopPreview() { audition.stop() }
-    func preview(_ x: [Float]) throws {
+    /// 試し聞きを始めてからの秒数。鳴っていなければ nil
+    var previewed: Double? {
+        guard audition.isPlaying, let n = audition.lastRenderTime, let t = audition.playerTime(forNodeTime: n) else { return nil }
+        return max(0, Double(t.sampleTime) / t.sampleRate)
+    }
+    func preview(_ x: [Float], loop: Bool = false) throws {
         guard !x.isEmpty, let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(x.count)) else { return }
         b.frameLength = b.frameCapacity
         for c in 0..<2 { for i in x.indices { b.floatChannelData![c][i] = max(-1, min(1, x[i])) } }
         try start()
         audition.stop()
-        audition.scheduleBuffer(b)
+        audition.scheduleBuffer(b, at: nil, options: loop ? .loops : [])
         audition.play()
     }
 }

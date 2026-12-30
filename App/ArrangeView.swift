@@ -37,9 +37,11 @@ struct ArrangeView: View {
     @State private var files = false
     @State private var height = 300.0
     @State private var headFrom: Double?
+    @State private var lift: Lift?           // つかんで並べ替えているトラック
+    private struct Lift { var id: UUID; var from: Int; var grip: Double; var y: Double }
     @State private var dockFrom: Double?
     private let ruler = 30.0, rowH = 78.0
-    private var head: Double { wide ? 128 : 40 }
+    private var head: Double { wide ? 128 : 46 }
 
     private var stretching: Bool { mode == .stretch }
     private var tracks: [Track] { editor.project.tracks }
@@ -59,6 +61,7 @@ struct ArrangeView: View {
                         }
                     }.allowsHitTesting(false)
                     panels(Double(g.size.height))
+                    if let l = lift { lifted(l, Double(g.size.width)) }
                 }
                 .contentShape(Rectangle())
                 .gesture(drag)
@@ -67,6 +70,14 @@ struct ArrangeView: View {
                 .onChange(of: g.size.height) { _, h in height = Double(h); top = min(top, maxTop) }
             }
             .clipped()
+            .task(id: lift?.id) {
+                // 画面の端へ持っていったら、そちらへ送る
+                while !Task.isCancelled, let l = lift {
+                    let up = ruler + 36 - l.y, down = l.y - (height - 36)
+                    if up > 0 { top = max(0, top - min(12, up / 4)) } else if down > 0 { top = min(maxTop, top + min(12, down / 4)) }
+                    try? await Task.sleep(for: .milliseconds(16))
+                }
+            }
             controls
             if dock {
                 grip
@@ -139,38 +150,64 @@ struct ArrangeView: View {
         ZStack(alignment: .topLeading) {
             Color(white: 0.1)
             ForEach(Array(tracks.enumerated()), id: \.element.id) { r, t in
-                if y(r) < h, y(r) + rowH > ruler { panel(r, t).offset(y: CGFloat(y(r) - ruler)) }
+                if y(r) < h, y(r) + rowH > ruler { panel(r, t).opacity(lift?.id == t.id ? 0.3 : 1).offset(y: CGFloat(y(r) - ruler)) }
             }
         }
         .frame(width: CGFloat(head), height: CGFloat(max(0, h - ruler)), alignment: .topLeading)
         .clipped().contentShape(Rectangle())
+        .coordinateSpace(.named("heads"))
         .gesture(DragGesture(minimumDistance: 6).onChanged { g in
             if headFrom == nil { headFrom = top }
             top = max(0, min(maxTop, (headFrom ?? 0) - Double(g.translation.height)))
         }.onEnded { _ in headFrom = nil })
         .offset(y: CGFloat(ruler))
     }
+    /// 持ち上げたトラックを入れるすき間（0なら一番上）
+    private func gap(_ l: Lift) -> Int {
+        let middle: Double = l.y - l.grip + rowH / 2, k = Int(((middle - ruler + top) / rowH).rounded())
+        return k == l.from || k == l.from + 1 ? l.from : max(0, min(tracks.count, k))
+    }
+    @ViewBuilder private func lifted(_ l: Lift, _ width: Double) -> some View {
+        if let t = editor.track(l.id) {
+            let k = gap(l)
+            if k != l.from { Rectangle().fill(Color.yellow).frame(width: CGFloat(width), height: 4).offset(y: CGFloat(y(k) - 2)).allowsHitTesting(false) }
+            HStack(spacing: 8) { Image(systemName: "line.3.horizontal").font(.body.bold()); Text(t.name).font(.callout.bold()).lineLimit(1); Spacer() }
+                .foregroundStyle(.black).padding(.horizontal, 8).frame(width: 190, height: CGFloat(rowH) - 8)
+                .background(trackColor(l.from), in: .rect(cornerRadius: 8)).shadow(radius: 8)
+                .offset(x: 6, y: CGFloat(l.y - l.grip + 4)).allowsHitTesting(false)
+        }
+    }
     private func panel(_ r: Int, _ t: Track) -> some View {
         HStack(spacing: 4) {
-            Text("\(r + 1)").font(.system(size: 10).bold()).foregroundStyle(.black)
-                .frame(width: 16).frame(maxHeight: .infinity).background(trackColor(r))
+            VStack(spacing: 6) { Text("\(r + 1)").font(.system(size: 10).bold()); Image(systemName: "line.3.horizontal").font(.system(size: 13, weight: .bold)) }.foregroundStyle(.black)
+                .frame(width: 24).frame(maxHeight: .infinity).background(trackColor(r)).contentShape(Rectangle())
+                .highPriorityGesture(DragGesture(minimumDistance: 3, coordinateSpace: .named("heads")).onChanged { g in
+                    if lift == nil { lift = Lift(id: t.id, from: r, grip: Double(g.startLocation.y) + ruler - y(r), y: Double(g.location.y) + ruler); editor.selected = t.id } else { lift?.y = Double(g.location.y) + ruler }
+                }.onEnded { _ in if let l = lift { let k = gap(l); lift = nil; withAnimation(.snappy(duration: 0.2)) { editor.dropTrack(l.id, gap: k) } } })
+                .onTapGesture { editor.selected = t.id }
+                .accessibilityLabel("トラック\(r + 1)。なぞって並べ替え")
+            pressed(HStack(spacing: 4) {
             if wide {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(t.name).font(.caption2).lineLimit(1)
                     HStack(spacing: 4) {
-                        TrackFlag(text: "M", label: "ミュート", on: t.mute, color: .red, width: 27, height: 26) { editor.editTrack(t.id) { $0.mute.toggle() } }
-                        TrackFlag(text: "S", label: "ソロ", on: t.solo, color: .yellow, width: 27, height: 26) { editor.editTrack(t.id) { $0.solo.toggle() } }
-                        TrackFlag(text: "FX", label: "エフェクト", on: t.fx.active, color: .green, width: 27, height: 26) { fx = t }
+                        TrackFlag(text: "M", label: "ミュート", on: t.mute, color: .red, width: 24, height: 26) { editor.editTrack(t.id) { $0.mute.toggle() } }
+                        TrackFlag(text: "S", label: "ソロ", on: t.solo, color: .yellow, width: 24, height: 26) { editor.editTrack(t.id) { $0.solo.toggle() } }
+                        TrackFlag(text: "FX", label: "エフェクト", on: t.fx.active, color: .green, width: 25, height: 26) { fx = t }
                     }
-                    VolumeBar(value: editor.bind(t.id, \.volume, 0)).frame(width: 89, height: 18)
+                    VolumeBar(value: editor.bind(t.id, \.volume, 0)).frame(width: 81, height: 18)
                 }
             }
             Spacer(minLength: 0)
             Meter(level: { editor.player.meter(r) }, active: editor.playing).frame(width: 5)
+            }
+            .frame(maxHeight: .infinity).contentShape(Rectangle()), t)
         }
         .frame(width: CGFloat(head) - 1, height: CGFloat(rowH) - 1)
         .background(Color(white: t.id == editor.selected ? 0.36 : 0.22))
-        .contentShape(Rectangle())
+    }
+    private func pressed<C: View>(_ content: C, _ t: Track) -> some View {
+        content
         .onTapGesture {
             editor.selected = t.id
             if boxMode { editor.picked.formUnion(t.items.map(\.id)) }
@@ -300,7 +337,7 @@ struct ArrangeView: View {
         if editor.picked.isEmpty, editor.range != nil, editor.track(editor.selected)?.sings == true { return "範囲の中の音符は、なぞるとまとめて動きます。「切り抜き」で残す・消す・別トラックへ" }
         if boxMode { return "囲んで選択、タップで追加・解除。右上の点線で元に戻る" }
         if !editor.picked.isEmpty { return "\(editor.picked.count)個選択中：" + (mode == .slip ? "ドラッグで、位置はそのまま中の音だけをずらす" : "そのままドラッグで移動、両端で\(stretching ? "伸縮" : "範囲")、上の角でフェード") }
-        return "音声をタップして選ぶとドラッグで動かせます。目盛りをなぞると範囲指定"
+        return "音声をタップして選ぶとドラッグで動かせます。左端の≡をなぞるとトラックの並べ替え"
     }
 
     // MARK: 座標

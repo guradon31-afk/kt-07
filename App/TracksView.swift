@@ -43,9 +43,10 @@ struct TracksView: View {
                     ForEach(Overlap.allCases) { Text($0.label).tag($0) }
                 }
             }
-            Section("トラック") {
+            Section {
                 ForEach(editor.project.tracks) { t in
                     HStack {
+                        Image(systemName: "line.3.horizontal").foregroundStyle(.secondary)
                         VStack(alignment: .leading) {
                             Text(t.name).lineLimit(1)
                             Text(detail(t)).font(.caption)
@@ -69,7 +70,7 @@ struct TracksView: View {
                 }
                 .onDelete { s in editor.edit { $0.tracks.remove(atOffsets: s) } }
                 .onMove { a, b in editor.edit { $0.tracks.move(fromOffsets: a, toOffset: b) } }
-            }
+            } header: { Text("トラック") } footer: { Text("行を長押ししてから動かすと、並べ替えられます。配置画面では、左端の≡をなぞるだけで動かせます") }
         }
         .fileImporter(isPresented: $picking, allowedContentTypes: [.midi, UTType(filenameExtension: "mid") ?? .midi]) { r in
             do {

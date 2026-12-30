@@ -43,12 +43,6 @@ final class Shelf {
 @MainActor @ViewBuilder func clipTags(_ p: Project) -> some View {
     ForEach(p.shelves) { s in Section(s.folder ?? "素材") { ForEach(s.clips) { c in Text(c.name).tag(UUID?.some(c.id)) } } }
 }
-@MainActor @ViewBuilder func clipButtons(_ p: Project, _ act: @escaping (Clip) -> Void) -> some View {
-    ForEach(p.shelves) { s in
-        if let f = s.folder { Menu(f, systemImage: "folder") { ForEach(s.clips) { c in Button(c.name) { act(c) } } } }
-        else { ForEach(s.clips) { c in Button(c.name) { act(c) } } }
-    }
-}
 
 struct LibraryView: View {
     let editor: Editor
@@ -61,6 +55,8 @@ struct LibraryView: View {
     @State private var renaming: String?
     @State private var name = ""
     @State private var opened: Set<String> = []
+    @State private var extracting: Material?
+    @State private var spelling: Material?
 
     var body: some View {
         let have = Set(editor.project.clips.map(\.id))
@@ -73,9 +69,11 @@ struct LibraryView: View {
             .searchable(text: $find, prompt: "素材やフォルダを探す")
             .navigationTitle("ライブラリ").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { editor.player.stopPreview(); dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { editor.hush(); dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button(chosen.isEmpty ? "入れる" : "\(chosen.count)個を入れる") { take(chosen) }.disabled(chosen.isEmpty) }
             }
+            .sheet(item: $extracting) { m in ExtractSheet(editor: editor, from: m) }
+            .sheet(item: $spelling) { m in KanaSheet(editor: editor, from: m) }
             .alert("ライブラリ", isPresented: Binding(get: { note != nil }, set: { if !$0 { note = nil } })) { Button("OK") {} } message: { Text(note ?? "") }
             .alert("フォルダの名前", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
                 TextField("名前", text: $name)
@@ -115,7 +113,8 @@ struct LibraryView: View {
             if here { Text("入っています").font(.caption2).foregroundStyle(.secondary) }
             Spacer()
             Text(String(format: "%@ %.2f秒", noteName(Int(c.root.rounded())), c.end - c.start)).font(.caption).foregroundStyle(.secondary)
-            Button("聞く", systemImage: "speaker.wave.2") { play(c) }.labelStyle(.iconOnly).buttonStyle(.borderless)
+            ToolMenu { extracting = bring(c) } spell: { spelling = bring(c) }
+            HearButton(editor: editor, key: c.id) { play(c) }
         }
         .contentShape(Rectangle())
         .onTapGesture { if chosen.remove(c.id) == nil { chosen.insert(c.id) } }
@@ -124,8 +123,25 @@ struct LibraryView: View {
     private func play(_ c: Clip) {
         guard let m = shelf.book.media.first(where: { $0.id == c.media }) else { return }
         let u = shelf.dir.appendingPathComponent(m.file), a = c.start, b = min(c.end, c.start + 10)
-        if editor.playing { editor.toggle() }
-        Task { if let x = try? await Task.detachedValue({ try await MediaIO.decode(u, from: a, to: b).mono }) { try? editor.player.preview(x) } }
+        editor.listen(c.id) { try await MediaIO.decode(u, from: a, to: b).mono }
+    }
+    /// 道具にかけるため、このプロジェクトに入れてから渡す
+    private func bring(_ c: Clip) -> Material? {
+        editor.hush(); attempt { _ = try shelf.take([c.id], into: editor) }
+        guard let k = editor.project.clips.first(where: { $0.id == c.id }), let m = editor.project.media.first(where: { $0.id == k.media }) else { return nil }
+        return Material(media: m, clip: k)
+    }
+}
+
+/// 分ける・切り抜く道具のメニュー
+struct ToolMenu: View {
+    let extract: () -> Void
+    let spell: () -> Void
+    var body: some View {
+        Menu {
+            Button("ボーカル除去・抽出（vocalとinstに分ける）", systemImage: "waveform.path.ecg", action: extract)
+            Button("五十音に切り抜く", systemImage: "character.book.closed.ja", action: spell)
+        } label: { Image(systemName: "wand.and.stars").frame(width: 30, height: 30) }.buttonStyle(.borderless).accessibilityLabel("素材作りの道具")
     }
 }
 
@@ -158,6 +174,9 @@ struct ClipShelves: View {
     let editor: Editor
     let desk: ClipDesk
     let edit: (Clip) -> Void
+    let extract: (Material) -> Void
+    let spell: (Material) -> Void
+    private func material(_ c: Clip) -> Material? { editor.project.media.first { $0.id == c.media }.map { Material(media: $0, clip: c) } }
 
     var body: some View {
         let p = editor.project, loose = p.clips.filter { $0.folder == nil && $0.kana != nil }
@@ -195,7 +214,8 @@ struct ClipShelves: View {
                         Text(String(format: "%@  %.2f秒", noteName(Int(c.root.rounded())), c.end - c.start)).foregroundStyle(.secondary)
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain)
-                Button("聞く", systemImage: "speaker.wave.2") { editor.hear(c) }.labelStyle(.iconOnly).buttonStyle(.borderless)
+                ToolMenu { if let m = material(c) { extract(m) } } spell: { if let m = material(c) { spell(m) } }
+                HearButton(editor: editor, key: c.id) { editor.hear(c, toggle: true) }
             }
             .contextMenu {
                 Button("ライブラリに保存", systemImage: "books.vertical") { store([c.id]) }

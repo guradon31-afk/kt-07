@@ -85,6 +85,14 @@ extension Project {
     }
 }
 
+extension Project {
+    /// トラックを、今の並びの gap 番目のすき間（0なら一番上）へ移す
+    mutating func dropTrack(_ id: UUID, gap: Int) {
+        guard let i = tracks.firstIndex(where: { $0.id == id }) else { return }
+        let t = tracks.remove(at: i); tracks.insert(t, at: Swift.max(0, min(tracks.count, gap > i ? gap - 1 : gap)))
+    }
+}
+
 // MARK: 素材のフォルダとライブラリ
 
 struct Shelved: Identifiable { var folder: String?; var clips: [Clip]; var id: String { folder ?? "" } }

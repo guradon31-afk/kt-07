@@ -198,7 +198,7 @@ private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, wav: URL?, gate:
     let frames = max(1, Int((length * Double(s.fps)).rounded(.up)))
     let reel = Reel(limitMB: max(200, min(800, MediaIO.freeMemory / 3)), fps: s.fps)
     reel.alive = { gate.pass() }
-    await reel.open(p.media, in: dir)
+    await reel.open(p.shownMedia, in: dir)
     try FileManager.default.createDirectory(at: Filmer.folder, withIntermediateDirectories: true)
     let safe = p.name.replacingOccurrences(of: "/", with: "-"), part = Filmer.folder.appendingPathComponent("書き出し中.mp4")
     let stats = FileManager.default.temporaryDirectory.appendingPathComponent("stats-\(UUID().uuidString)")

@@ -56,4 +56,17 @@ final class CarveTests: XCTestCase {
         // テンポが曲と違うと、合っていないとわかる
         p.tempo = [TempoEvent(beat: 0, bpm: 137)]; var w = BeatGrid(p, start: start, seconds: 40); XCTAssertFalse(w.measure(heard))
     }
+    func testDropTrack() {
+        var p = Project(name: "a"); p.tracks = ["a", "b", "c", "d"].map { Track(name: $0) }; let id = p.tracks.map(\.id)
+        func names() -> String { p.tracks.map(\.name).joined() }
+        p.dropTrack(id[0], gap: 3); XCTAssertEqual(names(), "bcad"); p.dropTrack(id[3], gap: 0); XCTAssertEqual(names(), "dbca")
+        p.dropTrack(id[1], gap: 1); XCTAssertEqual(names(), "dbca"); p.dropTrack(id[1], gap: 2); XCTAssertEqual(names(), "dbca"); p.dropTrack(id[3], gap: 99); XCTAssertEqual(names(), "bcad")
+    }
+    func testDropUnused() {
+        var p = Project(name: "a"); let m = ["元", "使う", "加工前", "余り"].enumerated().map { Media(name: $1, file: $1, duration: 1, hasVideo: false, made: $0 > 0) }; p.media = m
+        var c = Clip(name: "c", media: m[1].id, start: 0, vowel: 0, end: 1); c.raw = RawClip(media: m[2].id, start: 0, vowel: 0, end: 1, root: 60); p.clips = [c]
+        p.dropUnused(); XCTAssertEqual(p.media.map(\.name), ["元", "使う", "加工前"]); XCTAssertEqual(p.shownMedia.map(\.name), ["元"])
+        var t = Track(name: "t", mode: .items); t.items = [Item(beat: 0, length: 1, takes: [Take(name: "c", clip: c.id)])]; p.tracks = [t]; XCTAssertEqual(p.shownMedia.count, 3); p.tracks = []
+        p.clips = []; p.dropUnused(); XCTAssertEqual(p.media.map(\.name), ["元"])
+    }
 }

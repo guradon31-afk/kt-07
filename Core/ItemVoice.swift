@@ -23,8 +23,17 @@ extension Project {
     var usedMedia: Set<UUID> {
         var u = Set(clips.map(\.media)).union(clips.compactMap { $0.raw?.media })
         for i in tracks.flatMap(\.items) { u.formUnion(i.takes.compactMap(\.media)); if let v = i.voice { u.insert(v.raw.media); if let m = v.before.media { u.insert(m) } } }
+        u.formUnion(objects.compactMap(\.media))
         return u
     }
+    /// 映すときに開くファイル。切り出した素材のファイルは、置いてあるものだけにする（何百個もあると開くだけで遅くなるため）
+    var shownMedia: [Media] {
+        let takes = tracks.flatMap(\.items).flatMap { $0.takes + ($0.voice.map { [$0.before] } ?? []) }, used = Set(takes.compactMap(\.clip) + tracks.compactMap(\.clip))
+        let near = Set(takes.compactMap(\.media) + clips.filter { used.contains($0.id) }.flatMap { [$0.media] + ($0.raw.map { [$0.media] } ?? []) })
+        return media.filter { !$0.made || near.contains($0.id) }
+    }
+    /// 使っていない、切り出しや加工で作ったファイルを一覧から外す
+    mutating func dropUnused() { let used = usedMedia; media.removeAll { $0.made && !used.contains($0.id) } }
     /// 加工した音に差し替えたアイテム。last は、これまで鳴っていた音の長さ
     func voiced(_ i: Item, made: UUID, raw: RawClip, edit e: VoiceEdit, last: Double) -> Item {
         var n = i, t = i.take

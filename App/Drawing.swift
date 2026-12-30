@@ -92,7 +92,7 @@ enum Drawing {
     /// その時刻の画面を、書き出しと同じ大きさの画像にする
     static func snapshot(_ p: Project, _ dir: URL, at t: Double, png: Bool) async throws -> URL {
         let s = p.video, reel = Reel(limitMB: max(100, min(400, MediaIO.freeMemory / 4)), fps: 60)
-        await reel.open(p.media, in: dir)
+        await reel.open(p.shownMedia, in: dir)
         let c = Still(s.width, s.height); c.fill(s)
         c.draw(Stage(p).layers(t)) { reel.frame($0, Double(s.width), Double(s.height), wait: true) }
         if let e = reel.error { throw e }

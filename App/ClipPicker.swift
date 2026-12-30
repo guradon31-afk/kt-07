@@ -62,7 +62,7 @@ struct ClipPicker: View {
             .searchable(text: $find, placement: .navigationBarDrawer(displayMode: .always), prompt: "素材を探す")
             .navigationTitle(title).navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { editor.player.stopPreview(); dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("閉じる") { editor.hush(); dismiss() } }
                 ToolbarItem(placement: .primaryAction) { Button("ライブラリ", systemImage: "books.vertical") { library = true } }
             }
             .sheet(isPresented: $library) { LibraryView(editor: editor) }
@@ -87,13 +87,13 @@ struct ClipPicker: View {
         let c = editor.project.clips.first { $0.id == picked }
         return VStack(spacing: 6) {
             HStack(spacing: 14) {
-                Button("もう一度聞く", systemImage: "play.circle.fill") { if let c { editor.hear(c) } }.labelStyle(.iconOnly).font(.title).disabled(c == nil)
+                HearButton(editor: editor, key: picked ?? UUID(), size: 40) { if let c { editor.hear(c, toggle: true) } }.disabled(c == nil)
                 Text(c?.name ?? "素材を押すと鳴ります").font(.headline).lineLimit(1).foregroundStyle(c == nil ? Color.secondary : Color.primary)
                 Spacer()
                 Button(verb) {
                     guard let c else { return }
                     act(c)
-                    if stay && keep { placed += 1 } else { editor.player.stopPreview(); dismiss() }
+                    if stay && keep { placed += 1 } else { editor.hush(); dismiss() }
                 }.buttonStyle(.borderedProminent).disabled(c == nil)
             }
             if stay { Toggle(placed > 0 ? "続けて並べる（\(placed)個置きました）" : "続けて並べる（置くたびに赤い線が後ろへ進む）", isOn: $keep).font(.caption) }

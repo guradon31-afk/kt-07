@@ -83,6 +83,7 @@ final class Editor {
     private(set) var looping = false
     private(set) var peaks: [UUID: [Float]] = [:]
     @ObservationIgnored private var scanning: Set<UUID> = []
+    @ObservationIgnored private var scan = false
     var message: String?
     @ObservationIgnored let player = Player()
     @ObservationIgnored private var cache = RenderCache()
@@ -94,8 +95,11 @@ final class Editor {
     private(set) var cursor = 0
     @ObservationIgnored private var loaded: [UUID] = []
     @ObservationIgnored var hearing: Task<Void, Never>?       // 試し聞き
+    var sounding: UUID?                      // 今試し聞きしているもの
+    var soundFrom: Date?
+    @ObservationIgnored var soundFor = 1.0
 
-    init(_ p: Project) { var p = p; p.link(from: nil); project = p; selected = p.tracks.first?.id; sweep(); refresh() }
+    init(_ p: Project) { var p = p; p.dropUnused(); p.link(from: nil); project = p; selected = p.tracks.first?.id; sweep(); refresh() }
 
     var dir: URL { Files.dir(project.id) }
     var canUndo: Bool { !past.isEmpty }
@@ -127,10 +131,13 @@ final class Editor {
 
     /// 加工があれば音を作って素材にする。元の範囲と加工の内容も残すので、何度でもやり直せる
     func saveClip(_ c: Clip) async -> Bool {
-        var c = c
+        var c = c, own: [Media] = []
         c.vocal = nil                           // 範囲が変わるので、強さは測り直す
+        // 使う範囲だけの新しいファイルにする
+        busy = true
+        do { let s = try await stand([c]); c = s.clips[0]; own = s.media; busy = false } catch { busy = false; message = "切り出せませんでした: \(error.localizedDescription)"; return false }
         if let e = c.edit?.fitted(start: c.start, end: c.end), !e.isPlain {
-            guard let m = project.media.first(where: { $0.id == c.media }) else { message = "元のファイルがありません"; return false }
+            guard let m = own.first ?? project.media.first(where: { $0.id == c.media }) else { message = "元のファイルがありません"; return false }
             busy = true; defer { busy = false }
             let from = dir.appendingPathComponent(m.file), file = "made-\(UUID().uuidString).wav", to = dir.appendingPathComponent(file), raw = c
             do {
@@ -149,12 +156,12 @@ final class Editor {
                 c.edit = e; c.media = made.id
                 c.vowel = min(made.duration - 0.01, max(0, e.toOutput(raw.vowel - raw.start)))
                 c.start = 0; c.end = made.duration; c.root = center ?? c.root
-                edit { $0.media.append(made); put(c, &$0) }
+                edit { $0.media += own + [made]; put(c, &$0) }
                 return true
             } catch { message = "加工した音を作れませんでした: \(error.localizedDescription)"; return false }
         }
         c.edit = nil; c.raw = nil
-        edit { put(c, &$0) }
+        edit { $0.media += own; put(c, &$0) }
         return true
     }
     /// 音程を調べずに保存されていた素材を、まとめて検出する
@@ -179,8 +186,7 @@ final class Editor {
     private func put(_ c: Clip, _ p: inout Project) {
         p.replaceClip(c)
         // もう使っていない加工済みの音を一覧から外す（ファイルは次に開いたとき消す）
-        let used = p.usedMedia
-        p.media.removeAll { $0.made && !used.contains($0.id) }
+        p.dropUnused()
     }
     /// 取り消し履歴が空のとき（開いた直後）だけ、使われていない加工済みファイルを消す
     private func sweep() {
@@ -278,7 +284,8 @@ final class Editor {
             new.append(Clip(name: "素材\(project.clips.count + new.count + 1)", media: s.media, start: s.start, vowel: s.start, end: s.end))
         }
         guard !new.isEmpty else { message = long ? "30秒を超える所は素材にできません。目盛りをなぞって範囲を決めてください" : "素材にしたい音声を選ぶか、範囲を決めてください"; return }
-        edit { $0.clips += new }
+        busy = true
+        do { let s = try await stand(new); new = s.clips; edit { $0.media += s.media; $0.clips += s.clips } } catch { busy = false; message = "切り出せませんでした: \(error.localizedDescription)"; return }
         await hearClips(new.map(\.id))
         message = "\(new.count)個を「素材」に加えました"
     }
@@ -399,6 +406,8 @@ final class Editor {
             p.tracks.swapAt(i, i + by)
         }
     }
+    /// トラックを、今の並びの gap 番目のすき間へ移す
+    func dropTrack(_ id: UUID, gap: Int) { edit { $0.dropTrack(id, gap: gap) } }
 
     /// 選択中の音声トラック（なければ新しく作る）の再生位置に置く
     func place(clip: Clip? = nil, media: Media? = nil) {
@@ -460,12 +469,15 @@ final class Editor {
         editItems(ids) { i in if let g = gain[i.id] { i.take.volume = g } }
     }
     private func scanPeaks() {
-        for m in project.media where !m.still && !m.silent && peaks[m.id] == nil && !scanning.contains(m.id) {
-            scanning.insert(m.id)
-            let url = dir.appendingPathComponent(m.file)
-            Task {
+        // 素材が何百個あっても詰まらないように、1つずつ読む
+        guard !scan else { return }
+        scan = true
+        Task {
+            while let m = project.media.first(where: { !$0.still && !$0.silent && peaks[$0.id] == nil && !scanning.contains($0.id) }) {
+                scanning.insert(m.id); let url = dir.appendingPathComponent(m.file)
                 if let v = try? await Task.detachedValue({ try await MediaIO.peaks(url, duration: m.duration) }) { peaks[m.id] = v }
             }
+            scan = false
         }
     }
 
@@ -527,7 +539,7 @@ final class Editor {
 
     /// プレビュー用の軽い映像を、足りない分だけ順に作る
     func makeProxies() {
-        guard !proxying, !Filmer.shared.running, let m = project.media.first(where: { $0.hasVideo && !Proxy.ready($0.id, dir) && !failed.contains($0.id) }) else { return }
+        guard !proxying, !Filmer.shared.running, let m = project.media.first(where: { $0.hasVideo && !($0.made && $0.duration < 5) && !Proxy.ready($0.id, dir) && !failed.contains($0.id) }) else { return }
         proxying = true; let d = dir
         Task {
             do { try await Task.detachedValue { try await Proxy.make(m, d) }; proxies += 1 } catch { failed.insert(m.id) }

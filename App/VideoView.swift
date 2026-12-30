@@ -28,10 +28,10 @@ final class Projector {
             let last = past
             guard let s = try? await Task.detachedValue({ Stage(p, last: last) }), !Task.isCancelled else { return }
             past = (p, s)
-            if reel == nil || media != p.media || made != proxies || rate != p.video.fps {
+            if reel == nil || media != p.shownMedia || made != proxies || rate != p.video.fps {
                 let r = rate == p.video.fps ? reel ?? make(p.video.fps) : make(p.video.fps)
-                await r.open(p.media, in: dir, proxy: true)
-                reel = r; media = p.media; made = proxies; rate = p.video.fps
+                await r.open(p.shownMedia, in: dir, proxy: true)
+                reel = r; media = p.shownMedia; made = proxies; rate = p.video.fps
             }
             stage = s; shown = -1
         }
@@ -182,7 +182,7 @@ struct VideoView: View {
             Menu("追加", systemImage: "plus.circle.fill") {
                 Button("写真から動画・画像", systemImage: "photo") { mode = 0; photos = true }
                 Button("ファイルから動画・画像", systemImage: "folder") { mode = 0; files = true }
-                let old = editor.project.media.filter { $0.hasVideo || $0.still }
+                let old = editor.project.media.filter { ($0.hasVideo || $0.still) && !$0.made }
                 if !old.isEmpty { Menu("読み込み済みから", systemImage: "tray.full") { ForEach(old) { m in Button(m.name, systemImage: m.still ? "photo" : "film") { mode = 0; Task { picked = await editor.put(m) } } } } }
                 Button("文字", systemImage: "textformat") {
                     mode = 0
