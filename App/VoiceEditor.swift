@@ -11,7 +11,9 @@ struct VoiceEditor: View {
     @Environment(\.dismiss) private var dismiss
 
     private enum Page: Int { case time, pitch, gain, formant }
-    private enum Tool: Hashable { case line, pen, erase, move }
+    private enum Tool: Hashable { case line, pen, erase, move, pick }
+    /// 音程の作り方が同じなら、声の解析を使い回す
+    private struct Heard: Hashable { var fill: Bool; var force: [Int8]?; init(_ e: VoiceEdit) { fill = e.fill; force = e.force } }
     @State private var page = Page.time
     @State private var tool = Tool.line
     @State private var snap = true
@@ -20,7 +22,8 @@ struct VoiceEditor: View {
     @State private var future: [VoiceEdit] = []
     @State private var source: Stereo?
     @State private var track = PitchTrack(f0: [])        // 検出した元の音程
-    @State private var voices: [Bool: Voice] = [:]       // 途切れを埋めるかどうかで別
+    @State private var voices: [Heard: Voice] = [:]      // 音程のある所の決め方で別
+    @State private var range: ClosedRange<Int>?          // 音程画面で選んだ範囲（元の音の5msごと）
     @State private var output: Stereo?
     @State private var shape: [Float] = []               // 加工後の波形（1msごと）
     @State private var left = 0.0
@@ -50,7 +53,7 @@ struct VoiceEditor: View {
 
     /// お手本のMIDI（オクターブの調整を入れたもの）
     private var model: [SentNote] { (guides.first { $0.id == guide }?.notes ?? []).map { SentNote(start: $0.start, end: $0.end, pitch: $0.pitch + Double(octave * 12)) } }
-    private var f0: [Double] { edit.fill ? track.filled().f0 : track.f0 }
+    private var f0: [Double] { edit.heard(track).f0 }
 
     var body: some View {
         NavigationStack {
@@ -58,10 +61,12 @@ struct VoiceEditor: View {
                 Picker("画面", selection: $page) {
                     Text("時間").tag(Page.time); Text("音程").tag(Page.pitch); Text("音量").tag(Page.gain); Text("声質").tag(Page.formant)
                 }.pickerStyle(.segmented)
+                    .onChange(of: page) { _, p in if p != .pitch, tool == .pick { tool = .line } }
                 if page != .time {
                     HStack {
                         Picker("道具", selection: $tool) {
                             Text("直線").tag(Tool.line); Text("ペン").tag(Tool.pen); Text("戻す").tag(Tool.erase); Text("移動").tag(Tool.move)
+                            if page == .pitch { Text("範囲").tag(Tool.pick) }
                         }.pickerStyle(.segmented)
                         if page == .pitch { Toggle("半音", isOn: $snap).toggleStyle(.button) }
                     }
@@ -117,6 +122,7 @@ struct VoiceEditor: View {
     private var hint: String {
         switch page {
         case .time: return "右端をドラッグで伸縮。タップで緑の線を置き「点を追加」。ピンクの点を動かすと、その両側だけが伸び縮みします"
+        case .pitch where tool == .pick || range != nil: return range == nil ? "横になぞって範囲を選びます。線の切れた所も選べます" : "下のボタンは、選んだ範囲だけに効きます。「音程ありにする」で切れた線がつながり、編集できるようになります"
         case .pitch: return "オレンジ＝元の音程、黄色＝変えた音程" + (model.isEmpty ? "" : "、水色＝お手本のMIDI") + "。直線で横になぞると平らになります。2本指で拡大"
         case .gain: return "なぞった高さが音量の増減（dB）になります"
         case .formant: return "上げると幼い声、下げると太い声になります"
@@ -135,6 +141,14 @@ struct VoiceEditor: View {
                     Button("2倍") { change { $0.setLength($0.outLength * 2) } }
                     Button("時間を元に戻す") { change { $0.warp = [WarpPoint(src: $0.length, out: $0.length)] }; picked = nil }
                 case .pitch:
+                    if let q = range {
+                        Button("音程ありにする", systemImage: "point.topleft.down.to.point.bottomright.curvepath") { mark(1, q) }.tint(.yellow)
+                        Button("音程なしにする", systemImage: "nosign") { mark(-1, q) }
+                        Button("検出どおりに戻す") { mark(0, q) }
+                        Button("選択をやめる", systemImage: "xmark") { range = nil }
+                    } else {
+                        Button("全体を選ぶ") { tool = .pick; range = 0...max(0, edit.pitch.count - 1) }
+                    }
                     if !guides.isEmpty {
                         Button("MIDIに合わせる", systemImage: "pianokeys") { let m = model; change { $0.follow(m) }; aim() }.disabled(model.isEmpty)
                         Menu("お手本") {
@@ -151,7 +165,7 @@ struct VoiceEditor: View {
                     Button("半音上") { nudge(1) }
                     Button("半音下") { nudge(-1) }
                     Toggle("途切れを埋める", isOn: Binding(get: { edit.fill }, set: { v in change { $0.fill = v } })).toggleStyle(.button)
-                    Button("音程を元に戻す") { change { $0.clear(\.pitch, 0, $0.pitch.count); $0.fill = false } }
+                    Button("音程を元に戻す") { change { $0.clear(\.pitch, 0, $0.pitch.count); if range == nil { $0.fill = false; $0.force = nil } } }
                 case .gain:
                     Button("音量をそろえる") { if let s = source { change { $0.evenOut(s.mono) } } }
                     Button("音量を元に戻す") { change { $0.clear(\.gain, 0, $0.gain.count) } }
@@ -166,14 +180,21 @@ struct VoiceEditor: View {
 
     private func change(_ f: (inout VoiceEdit) -> Void) {
         var e = edit; f(&e)
+        // 範囲を選んでいるときは、その外の音程を変えない
+        if page == .pitch, let q = range, e.pitch.count == edit.pitch.count { for k in e.pitch.indices where !q.contains(k) { e.pitch[k] = edit.pitch[k] } }
         guard e != edit else { return }
         remember(edit); edit = e
     }
     private func remember(_ e: VoiceEdit) { past.append(e); if past.count > 60 { past.removeFirst() }; future = [] }
     private func undo() { guard let e = past.popLast() else { return }; future.append(edit); edit = e; picked = nil }
     private func redo() { guard let e = future.popLast() else { return }; past.append(edit); edit = e; picked = nil }
+    /// 選んだ範囲を、編集できる（音程あり）・できない（音程なし）に変える
+    private func mark(_ v: Int8, _ q: ClosedRange<Int>) {
+        change { $0.mark(v, q.lowerBound, q.upperBound); if v < 0 { $0.clear(\.pitch, q.lowerBound, q.upperBound) } }
+        if v > 0 { aim() }
+    }
     private func flatten() {
-        let v = edit.current(f0).filter { $0 > 0 }.sorted()
+        let v = edit.current(f0).enumerated().filter { $0.element > 0 && range?.contains($0.offset) != false }.map(\.element).sorted()
         guard !v.isEmpty else { error = "音程が見つかりません"; return }
         let m = v[v.count / 2]
         change { $0.flatten(to: snap ? m.rounded() : m) }
@@ -225,15 +246,15 @@ struct VoiceEditor: View {
         guard let s = source else { return }
         try? await Task.sleep(for: .milliseconds(200))
         if Task.isCancelled { return }
-        let e = edit, t = track, old = voices[e.fill], r = clip.root
+        let e = edit, t = track, how = Heard(e), old = voices[how], r = clip.root
         guard let (v, y, p) = try? await Task.detachedValue({ () async throws -> (Voice, Stereo, [Float]) in
-            let v = old ?? Voice(s.mono, vowelSeconds: 0, root: r, pitch: e.fill ? t.filled() : t)
+            let v = old ?? Voice(s.mono, vowelSeconds: 0, root: r, pitch: e.heard(t))
             let y = render(e, s, v)
             var p = [Float](repeating: 0, count: y.l.count / 48 + 1)
             for i in y.l.indices { p[i / 48] = max(p[i / 48], abs(y.l[i])) }
             return (v, y, p)
         }), !Task.isCancelled else { return }
-        voices[e.fill] = v; output = y; shape = p
+        if voices.count > 6 { voices = [:] }; voices[how] = v; output = y; shape = p
     }
     private func play() {
         guard let y = output else { return }
@@ -290,6 +311,9 @@ struct VoiceEditor: View {
                 let now = (frame(g.location, s), value(g.location, s))
                 edit.line(key, lastAt ?? (frame(g.startLocation, s), value(g.startLocation, s)), now)
                 lastAt = now
+            case .pick:
+                let last = max(0, edit.pitch.count - 1), a = min(last, max(0, frame(g.startLocation, s))), b = min(last, max(0, frame(g.location, s)))
+                range = min(a, b)...max(a, b)
             case .erase:
                 let now = frame(g.location, s)
                 edit.clear(key, lastAt?.0 ?? frame(g.startLocation, s), now)
@@ -301,6 +325,7 @@ struct VoiceEditor: View {
             if hypot(Double(g.translation.width), Double(g.translation.height)) < 5 {
                 stop(); cursor = max(0, min(edit.outLength, time(g.location, s)))
                 if page == .time, grabbed == nil { picked = nil }
+                if page == .pitch, tool == .pick { range = nil }
                 return
             }
             if let b = before, b != edit { remember(b) }
@@ -371,6 +396,10 @@ struct VoiceEditor: View {
                 ctx.fill(Path(CGRect(x: 0, y: y(v), width: w, height: v == 0 ? 1.5 : 0.5)), with: .color(.white.opacity(v == 0 ? 0.6 : 0.2)))
                 ctx.draw(Text(String(format: "%+.0f", v)).font(.system(size: 9)).foregroundStyle(.secondary), at: CGPoint(x: 3, y: y(v) - 6), anchor: .leading)
             }
+        }
+        if page == .pitch, let q = range {
+            let a = x(edit.toOutput(Double(q.lowerBound) * VoiceEdit.step), s), b = x(edit.toOutput(Double(q.upperBound + 1) * VoiceEdit.step), s)
+            ctx.fill(Path(CGRect(x: a, y: 0, width: max(1, b - a), height: h)), with: .color(.blue.opacity(0.22)))
         }
         func curve(_ n: Int, _ at: (Int) -> Double?) -> Path {
             var path = Path(), open = false

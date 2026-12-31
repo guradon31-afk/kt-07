@@ -51,12 +51,13 @@ extension Effects {
     /// 本物のAttack Knobに測定用の音を通し、出てきた音に合わせて決めた値
     private func knock(_ l: inout [Float], _ r: inout [Float]?) {
         func k(_ ms: Double) -> Double { exp(-1 / (ms / 1000 * sampleRate)) }
-        let fa = k(0.638), fr = k(4.751), sa = k(6.695), sr = k(3.75), rate = sampleRate / 48000
-        let hp = exp(-2 * Double.pi * 384.9 / sampleRate), lp = exp(-2 * Double.pi * 8899 / sampleRate), g = (1 + hp) / 2
+        let fa = k(0.138), fr = k(5.068), rate = sampleRate / 48000
+        let hp = exp(-2 * Double.pi * 296.2 / sampleRate), lp = exp(-2 * Double.pi * 11451 / sampleRate), g = (1 + hp) / 2
         let wait = Int(288 * rate), rest = Int(1920 * rate), block = Int(480 * rate), long = 2400 * rate, much = 4.907 * attack / 100
         // 左右それぞれの、低い音を除くための記憶
         var x1 = (0.0, 0.0), y1 = (0.0, 0.0), x2 = (0.0, 0.0), y2 = (0.0, 0.0), p = (0.0, 0.0)
-        var fast = 0.0, slow = 0.0, last = -1_000_000, seen = -1_000_000, chain = 0, old = 0.0, before = 0.0, now = 0.0, lift = 0.0
+        // 直前13msの平均と比べて、急に大きくなった所を出だしとみなす
+        var past = [Double](repeating: 0, count: Swift.max(1, Int(0.013034 * sampleRate))), sum = 0.0, fast = 0.0, last = -1_000_000, seen = -1_000_000, chain = 0, old = 0.0, before = 0.0, now = 0.0, lift = 0.0
         for i in l.indices {
             let a = Double(l[i]), b = r.map { Double($0[i]) } ?? a
             var u = g * (a - x1.0) + hp * y1.0, v = g * (b - x1.1) + hp * y1.1
@@ -65,8 +66,10 @@ extension Effects {
             x2 = (u, v); y2 = (u2, v2); u = u2; v = v2
             p = (u + (p.0 - u) * lp, v + (p.1 - v) * lp)
             let x = Swift.max(abs(p.0), abs(p.1)) + 1e-15
-            fast = x + (fast - x) * (x > fast ? fa : fr); slow = fast + (slow - fast) * (fast > slow ? sa : sr)
-            if i - last >= wait, fast > slow * 2.159 {
+            fast = x + (fast - x) * (x > fast ? fa : fr)
+            let slot = i % past.count; sum += fast - past[slot]; past[slot] = fast
+            let slow = Swift.max(0, sum) / Double(past.count) + 1e-15
+            if i - last >= wait, fast > slow * 2.606 {
                 // 低い持続音は、1周期ごとの山が出だしに見える。同じくらいの山が続くときは反応しない
                 if i - seen > rest { chain = 0 }
                 seen = i

@@ -212,12 +212,12 @@ struct ItemSheet: View {
             if i.take.method.solo {
                 Toggle("音程の揺れを平らにする", isOn: bind(\.take.flatten, i))
             }
-            if i.take.method == .music { Toggle("声質を保つ", isOn: bind(\.take.keepFormant, i)) }
+            if [.music, .band, .fine].contains(i.take.method) { Toggle("声質を保つ", isOn: bind(\.take.keepFormant, i)) }
             if i.take.method == .window || i.take.stretch == .grain {
                 NumberRow(title: "窓の長さ（ms）", value: bind(\.take.window, i), step: 5, range: 3...300, digits: 1)
                 NumberRow(title: "つなぎの長さ（ms）", value: bind(\.take.windowFade, i), step: 1, range: 1...150, digits: 1)
             }
-            if i.take.method.solo || i.take.method == .music {
+            if i.take.method.solo || i.take.method == .music || i.take.method == .fine {
                 Knob(title: "声質（フォルマント）", value: bind(\.take.formant, i), range: -12...12)
             }
         } header: { Text("ピッチ") } footer: {

@@ -68,6 +68,16 @@ func detectPitch(_ x: [Float], low: Double = 65, high: Double = 1100) -> PitchTr
         }
         out = keep
     }
+    // 比べる2つの窓の真ん中は、周期が短い音ほど前へずれる。そのぶん後ろの結果を使い、時刻を合わせる
+    let raw = out
+    for i in 0..<count {
+        let guess = raw[i] > 0 ? raw[i] : i + 1 < count && raw[i + 1] > 0 ? raw[i + 1] : 0
+        guard guess > 0 else { continue }
+        let at = Double(i) + (Double(maxLag) - sampleRate / guess) / 2 / Double(PitchTrack.hop), k = Int(at), t = at - Double(k)
+        guard k + 1 < count else { continue }
+        let a = raw[k], b = raw[k + 1]
+        out[i] = a > 0 && b > 0 && abs(12 * log2(a / b)) < 2 ? a * pow(b / a, t) : t < 0.5 ? a : b
+    }
     // 1コマだけの飛びを中央値で除く
     var f = out
     if count > 2 { for i in 1..<(count - 1) where out[i] > 0 { f[i] = [out[i - 1], out[i], out[i + 1]].sorted()[1] } }

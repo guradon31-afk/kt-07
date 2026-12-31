@@ -63,7 +63,7 @@ extension Editor {
         let from = d.url, a = d.clip.start, b = d.clip.end, base = d.clip.root, file = "made-\(UUID().uuidString).wav", to = dir.appendingPathComponent(file)
         do {
             let n = try await Task.detachedValue { () async throws -> Double in
-                let s = try await MediaIO.decode(from, from: a, to: b), t = detectPitch(s.mono), f = e.fill ? t.filled() : t
+                let s = try await MediaIO.decode(from, from: a, to: b), t = detectPitch(s.mono), f = e.heard(t)
                 return try saveSound(render(e, s, Voice(s.mono, vowelSeconds: 0, root: base, pitch: f)), to)
             }
             let made = Media(name: c.name, file: file, duration: n, hasVideo: false, made: true), raw = RawClip(media: d.clip.media, start: a, vowel: d.clip.vowel, end: b, root: d.clip.root)

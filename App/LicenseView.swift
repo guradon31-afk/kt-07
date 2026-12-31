@@ -24,6 +24,14 @@ Kite is distributed WITHOUT ANY WARRANTY.
 動画の書き出しに x264 を使っています。
 x264: Copyright (C) 2003-2023 x264 project, GNU GPL version 2 or later
 https://www.videolan.org/developers/x264.html
+
+音の伸縮に Rubber Band Library を使っています。
+Rubber Band Library: Copyright 2007-2024 Particular Programs Ltd., GNU GPL version 2 or later
+https://breakfastquay.com/rubberband/
+
+音の伸縮に SoundTouch を使っています。
+SoundTouch: Copyright (c) Olli Parviainen, GNU LGPL version 2.1 or later（全文は上のソースコードの Stretch/third/st にあります）
+https://www.surina.net/soundtouch/
 """
     /// GPLの全文
     private var gpl: String { Bundle.main.url(forResource: "LICENSE", withExtension: nil).flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? "" }

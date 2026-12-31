@@ -142,7 +142,7 @@ final class Editor {
             let from = dir.appendingPathComponent(m.file), file = "made-\(UUID().uuidString).wav", to = dir.appendingPathComponent(file), raw = c
             do {
                 let (count, center) = try await Task.detachedValue { () async throws -> (Int, Double?) in
-                    let s = try await MediaIO.decode(from, from: raw.start, to: raw.end), t = detectPitch(s.mono), f = e.fill ? t.filled() : t
+                    let s = try await MediaIO.decode(from, from: raw.start, to: raw.end), t = detectPitch(s.mono), f = e.heard(t)
                     let y = render(e, s, Voice(s.mono, vowelSeconds: 0, root: raw.root, pitch: f))
                     let w = try WavWriter(to, frames: y.l.count)
                     try y.l.withUnsafeBufferPointer { l in try (y.r ?? y.l).withUnsafeBufferPointer { r in

@@ -11,6 +11,7 @@ struct VoiceEdit: Codable, Hashable {
     var gain: [Float]           // dB
     var formant: [Float]        // 半音
     var fill = false            // 途切れた所にも音程があるとみなす
+    var force: [Int8]?          // 5msごと。1は音程あり、-1は音程なしに決めた所、0は検出どおり
 
     static let step = Double(PitchTrack.hop) / sampleRate
     static func frames(_ seconds: Double) -> Int { Int(seconds * sampleRate) / PitchTrack.hop + 1 }
@@ -24,8 +25,8 @@ struct VoiceEdit: Codable, Hashable {
     var length: Double { end - start }
     var outLength: Double { warp.last?.out ?? length }
     var warped: Bool { warp.contains { abs($0.src - $0.out) > 1e-6 } }
-    var tuned: Bool { warped || fill || pitch.contains { $0 != 0 } || formant.contains { $0 != 0 } }
-    var isPlain: Bool { !tuned && !gain.contains { $0 != 0 } }
+    var tuned: Bool { warped || fill || (force?.contains(-1) ?? false) || pitch.contains { $0 != 0 } || formant.contains { $0 != 0 } }
+    var isPlain: Bool { force == nil && !tuned && !gain.contains { $0 != 0 } }
 
     private func map(_ t: Double, _ a: KeyPath<WarpPoint, Double>, _ b: KeyPath<WarpPoint, Double>) -> Double {
         var p = WarpPoint(src: 0, out: 0)
@@ -72,6 +73,32 @@ struct VoiceEdit: Codable, Hashable {
     }
     mutating func clear(_ key: WritableKeyPath<VoiceEdit, [Float]>, _ a: Int, _ b: Int) {
         for k in max(0, min(a, b))...max(0, max(a, b)) where k < self[keyPath: key].count { self[keyPath: key][k] = 0 }
+    }
+    /// 選んだ範囲を、音程あり（1）・なし（-1）・検出どおり（0）にする
+    mutating func mark(_ v: Int8, _ a: Int, _ b: Int) {
+        var f = force ?? [Int8](repeating: 0, count: pitch.count)
+        for k in max(0, min(a, b))...max(0, max(a, b)) where k < f.count { f[k] = v }
+        force = f.contains { $0 != 0 } ? f : nil
+    }
+    /// 検出した音程に、音程あり・なしの指定を重ねたもの。加工と表示はこれを元にする
+    func heard(_ t: PitchTrack) -> PitchTrack {
+        let base = fill ? t.filled() : t
+        guard let force else { return base }
+        var f = base.f0; let n = min(f.count, force.count), v = f.indices.filter { base.f0[$0] > 0 }
+        // 途切れた所は前後の音程をつなぎ、端は一番近い音程を続ける。どこにも音程がなければ真ん中のド
+        var j = 0
+        for k in 0..<n where force[k] > 0 && f[k] <= 0 {
+            while j < v.count, v[j] < k { j += 1 }
+            let q = j < v.count ? v[j] : nil, p = j > 0 ? v[j - 1] : nil
+            switch (p, q) {
+            case let (p?, q?): f[k] = base.f0[p] * pow(base.f0[q] / base.f0[p], Double(k - p) / Double(q - p))
+            case let (p?, nil): f[k] = base.f0[p]
+            case let (nil, q?): f[k] = base.f0[q]
+            default: f[k] = hz(60)
+            }
+        }
+        for k in 0..<n where force[k] < 0 { f[k] = 0 }
+        return PitchTrack(f0: f)
     }
     /// 今の音程（加工後）。0は音程なし
     func current(_ f0: [Double]) -> [Double] {
@@ -129,6 +156,11 @@ struct VoiceEdit: Codable, Hashable {
         n.warp = warp.dropLast().filter { $0.src > d + 0.01 && $0.src < e - start - 0.01 }.map { WarpPoint(src: $0.src - d, out: $0.out - zero) }
         n.warp.append(WarpPoint(src: len, out: max((n.warp.last?.out ?? 0) + 0.005, toOutput(e - start) - zero)))
         n.fill = fill
+        if let force {
+            var f = [Int8](repeating: 0, count: n.pitch.count)
+            for i in f.indices where force.indices.contains(i + k) { f[i] = force[i + k] }
+            n.force = f.contains { $0 != 0 } ? f : nil
+        }
         return n
     }
 }

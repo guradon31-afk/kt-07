@@ -13,9 +13,9 @@ final class ChainTests: XCTestCase {
         }
         for th in [-3.0, -12, -30] { for out in [0.0, -1] {
             let y = lm(song) { $0.threshold = th; $0.output = out }
-            XCTAssertLessThanOrEqual(top(y), Float(pow(10, out / 20)) + 1e-6); XCTAssertGreaterThan(db(y[...]), db(song[...]) + 1)
+            XCTAssertLessThanOrEqual(top(y), Float(pow(10, out / 20)) + 1e-6); if th < -3 { XCTAssertGreaterThan(db(y[...]), db(song[...]) + 1) }
         } }
-        XCTAssertGreaterThan(db(lm(song) { $0.threshold = -12 }[...]), db(lm(song) { $0.threshold = -3 }[...]) + 3)
+        XCTAssertGreaterThan(db(lm(song) { $0.threshold = -12 }[...]), db(lm(song) { $0.threshold = -3 }[...]) + 1)      // 本物と同じく、大きな音のあとはゆっくり戻る
         // しきい値に届かない音は、位置も形も変わらない
         let quiet = song.map { $0 * 0.3 }, q = lm(quiet) { $0.threshold = 0 }
         for i in stride(from: 0, to: 95000, by: 61) { XCTAssertEqual(q[i], quiet[i], accuracy: 1e-5) }
@@ -24,6 +24,13 @@ final class ChainTests: XCTestCase {
         var a = 0.0, b = 0.0; for i in 48000..<88000 { let p = 2 * .pi * 60 * Double(i) / 48000; a += Double(y[i]) * sin(p); b += Double(y[i]) * cos(p) }
         a /= 20000; b /= 20000; var e = 0.0; for i in 48000..<88000 { let p = 2 * .pi * 60 * Double(i) / 48000; e += pow(Double(y[i]) - a * sin(p) - b * cos(p), 2) }
         let thd = 10 * log10(e / 40000 / ((a * a + b * b) / 2)); print("LOUDMAX distortion", thd, "dB"); XCTAssertLessThan(thd, -40)
+    }
+    /// 一瞬の大きな音のあと、本物と同じ速さで戻るか（しきい値-12dB。元の音より何dB大きいか）
+    func testLoudMaxRelease() {
+        let x = (0..<72000).map { (i: Int) -> Float in Float(sin(2 * .pi * Double(i) / 48) * (i >= 24000 && i < 24240 ? 1 : 0.2)) }
+        let y = lm(x) { $0.threshold = -12; $0.output = 0 }
+        for (ms, want) in [(10, 8.1), (20, 8.5), (100, 8.84)] { let a = 24240 + ms * 48; XCTAssertEqual(db(y[a..<(a + 240)]) - db(x[a..<(a + 240)]), want, accuracy: 1.2, "\(ms)") }
+        XCTAssertEqual(db(y[12000..<23000]) - db(x[12000..<23000]), 12, accuracy: 0.2)
     }
     func testISP() {
         // サンプル上は0.707でも、間では1.0になる音

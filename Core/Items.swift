@@ -58,7 +58,7 @@ enum ChannelMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 enum PitchMethod: String, Codable, CaseIterable, Identifiable {
-    case voice, speech, music, light, window, tape
+    case voice, speech, music, light, band, fine, touch, window, tape
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -66,6 +66,9 @@ enum PitchMethod: String, Codable, CaseIterable, Identifiable {
         case .speech: return "ソロ：話し声"
         case .music: return "曲・和音（高音質）"
         case .light: return "曲・和音（軽量）"
+        case .band: return "Rubber Band（標準）"
+        case .fine: return "Rubber Band（高音質）"
+        case .touch: return "SoundTouch"
         case .window: return "単純窓（機械っぽい音）"
         case .tape: return "速さで変える（テープ式）"
         }
@@ -76,11 +79,16 @@ enum PitchMethod: String, Codable, CaseIterable, Identifiable {
         case .speech: return "子音はそのままの速さで残し、母音だけを伸縮します。セリフの伸縮に（30秒まで）"
         case .music: return "和音や曲、複数の声に。声質を保つかどうかを選べます"
         case .light: return "アタックがはっきり残ります。ドラムや短い音に"
+        case .band: return "本物のRubber Band（R2）です。アタックを残しやすく、曲やリズムに"
+        case .fine: return "本物のRubber Band（R3）です。声や和音がきれいですが、計算に時間がかかります"
+        case .touch: return "本物のSoundTouchです。軽くて、話し声に向きます。和音や大きな伸縮では揺れやすくなります"
         case .window: return "窓を短くするほどロボットのような音になります"
         case .tape: return "音程を上げると短く、下げると長くなります"
         }
     }
     var solo: Bool { self == .voice || self == .speech }
+    /// 公開されているライブラリをそのまま使う方式
+    var library: Bool { self == .band || self == .fine || self == .touch }
 }
 enum Timebase: String, Codable, CaseIterable, Identifiable {
     case time, position, beats
@@ -521,6 +529,14 @@ func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout It
             let run = t.method == .speech ? v.speech : v.shifted
             l = run(cl, n, ratio, rate, flat, t.formant)
             r = same ? l : run(cr, n, ratio, rate, flat, t.formant)
+        } else if t.method.library {
+            if ratio != 1 || rate != 1 || (t.method == .fine && t.formant != 0) {
+                let used = min(l.count, max(1, Int((Double(n) * rate).rounded())))
+                var a = [Float](repeating: 0, count: n), b = a
+                if t.method == .touch { ks_touch(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio)) }
+                else { ks_band(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio), Float(pow(2, t.formant / 12)), t.keepFormant ? 1 : 0, t.method == .fine ? 1 : 0) }
+                l = a; r = b
+            }
         } else if t.method != .light, t.method != .window, ratio != 1 || rate != 1 || t.formant != 0 {
             let used = min(l.count, max(1, Int((Double(n) * rate).rounded())))
             var a = [Float](repeating: 0, count: n), b = a

@@ -28,6 +28,9 @@ struct Kero: Codable, Hashable {
     static func degree(_ p: Double) -> Int { let k = Int(p.rounded()) % 12; return k < 0 ? k + 12 : k }
     mutating func setScale(_ root: Int, _ shape: [Int]) { scale = (0..<12).map { (i: Int) -> Bool in shape.contains((i - root + 120) % 12) } }
 
+    /// 最速でも、補正が追いつくまでにかかる時間（秒）。本物を測った値
+    static let quick = 0.006, edge = 0.36      // edgeは、隣の音へ移りにくくする幅（半音）
+
     /// 5msごとの、元の音程と補正後の音程（MIDI番号）。0は音程なし
     func curve(_ f0: [Double], _ notes: [SentNote]) -> (from: [Double], to: [Double]) {
         let n = f0.count, step = Double(PitchTrack.hop) / sampleRate, tune = 12 * log2(Swift.max(1, calib) / 440)
@@ -36,12 +39,12 @@ struct Kero: Codable, Hashable {
         let list = notes.sorted { ($0.start, $0.pitch) < ($1.start, $1.pitch) }
         let usesMidi = toMidi && !list.isEmpty, allowed = toScale ? (0..<12).filter { $0 < scale.count && scale[$0] } : []
         let keep = Swift.max(0, Swift.min(1, 1 - nuance / 100)), much = Swift.max(0, Swift.min(1, amount / 100))
-        let lag = speed >= 99.5 ? 0 : 0.4 * pow(1 - Swift.max(0, speed) / 100, 2), pull = lag > 0 ? 1 - exp(-step / lag) : 1
+        let lag = Kero.quick + 0.4 * pow(1 - Swift.max(0, Swift.min(100, speed)) / 100, 2), pull = lag > 0 ? 1 - exp(-step / lag) : 1
         func nearest(_ classes: [Int], _ p: Double, _ last: Double?) -> Double? {
             var best: Double?
             for c in classes { let d = Double(c), turns: Double = ((p - d) / 12).rounded(), v: Double = d + 12 * turns; if best.map({ abs(v - p) < abs($0 - p) }) ?? true { best = v } }
             // 2つの音の間で揺れているとき、行ったり来たりしない
-            if let b = best, let l = last, b != l, classes.contains(Self.degree(l)), abs(l - p) < abs(b - p) + 0.33 { return l }
+            if let b = best, let l = last, b != l, classes.contains(Self.degree(l)), abs(l - p) < abs(b - p) + Kero.edge { return l }
             return best
         }
         var next = 0, held: [SentNote] = [], shift = 0.0, last: Double?, stuck: Double?, wasOn = false

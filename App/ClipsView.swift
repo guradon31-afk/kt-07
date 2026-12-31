@@ -335,7 +335,7 @@ struct ClipEditor: View {
                     let s = try await MediaIO.decode(url, from: c.start, to: c.end)
                     var m = s.mono, vowel = c.vowel - c.start, center = c.root
                     if let e = c.edit?.fitted(start: c.start, end: c.end), !e.isPlain {
-                        let t = detectPitch(m), f = e.fill ? t.filled() : t
+                        let t = detectPitch(m), f = e.heard(t)
                         m = render(e, Stereo(l: m, r: nil), Voice(m, vowelSeconds: 0, root: c.root, pitch: f)).l
                         vowel = e.toOutput(vowel); center = root(e, f.f0) ?? center
                     }

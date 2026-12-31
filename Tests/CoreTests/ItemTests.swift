@@ -128,6 +128,20 @@ final class ItemTests: XCTestCase {
         let a = try await start(.speech), b = try await start(.voice)
         XCTAssertEqual(a, 0.2, accuracy: 0.04); XCTAssertEqual(b, 0.4, accuracy: 0.04)
     }
+    func testLibraries() async throws {
+        let p = setup(tone(1) { _ in 220 })
+        for m in PitchMethod.allCases where m.library { for rate in [0.5, 1, 1.6] { for pitch in [-7.0, 0, 5] {
+            let n = 0.95 / rate, s = try await render(p, [item(0, n) { $0.method = m; $0.rate = rate; $0.pitch = pitch }])
+            XCTAssertEqual(s.l.count, Int(n * 48000)); XCTAssertFalse(s.l.contains { !$0.isFinite })
+            let part = s.l[(s.l.count / 4)..<(s.l.count * 3 / 4)], loud = (part.reduce(0) { $0 + Double($1 * $1) } / Double(part.count)).squareRoot()
+            XCTAssertEqual(loud, 0.26, accuracy: 0.07, "\(m) \(rate) \(pitch)")
+            let c = cents(s.l, 57 + pitch).sorted(); XCTAssertEqual(c[c.count / 2], 0, accuracy: 10, "\(m) \(rate) \(pitch)")
+        } } }
+        for m in PitchMethod.allCases where m.library {     // 短すぎる音でも落ちない
+            for len in [0.001, 0.02, 0.1] { _ = try await render(p, [item(0, len) { $0.method = m; $0.pitch = 3; $0.rate = 0.7 }]) }
+            let t = Date(); _ = try await render(p, [item(0, 0.95) { $0.method = m; $0.pitch = 4 }]); print("PERF", m, Date().timeIntervalSince(t))
+        }
+    }
     func testStretchLength() async throws {
         let p = setup(tone(1) { _ in 220 })
         for m in StretchMode.allCases { for rate in [0.25, 0.7, 1.6] { for pitch in [0.0, 5] {

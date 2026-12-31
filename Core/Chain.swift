@@ -9,15 +9,15 @@ struct LoudMax: Codable, Hashable {
 }
 
 final class MaxUnit {
-    private static let look = 60, taps = 6              // 1.25ms、山の検出に6サンプル
-    private static let line = 128
+    private static let look = 76, taps = 6              // 1.6ms、山の検出に6サンプル
+    private static let line = 256
     // 0:有効 1:入力倍率 2:出力の上限 3:山の検出
     private let p = UnsafeMutablePointer<Float>.allocate(capacity: 4)
     private let dl = UnsafeMutablePointer<Float>.allocate(capacity: line), dr = UnsafeMutablePointer<Float>.allocate(capacity: line)
     private let sinc = UnsafeMutablePointer<Float>.allocate(capacity: 3 * 12)
     private let low = UnsafeMutablePointer<Float>.allocate(capacity: look + 2), box = UnsafeMutablePointer<Float>.allocate(capacity: look)
     private let when = UnsafeMutablePointer<Int>.allocate(capacity: look + 2)
-    private var i = 0, head = 0, tail = 0, sum = 0.0, fast: Float = 1, slowDB = 0.0, slow: Float = 1
+    private var i = 0, head = 0, tail = 0, sum = 0.0, fast: Float = 0, near = 0.0, far = 0.0
 
     init(_ m: LoudMax = LoudMax()) {
         p.initialize(repeating: 0, count: 4)
@@ -34,14 +34,16 @@ final class MaxUnit {
     }
     func reset() {
         dl.update(repeating: 0, count: Self.line); dr.update(repeating: 0, count: Self.line); box.update(repeating: 1, count: Self.look)
-        low.update(repeating: 1, count: Self.look + 2); when.update(repeating: 0, count: Self.look + 2)
-        i = 0; head = 0; tail = 0; sum = Double(Self.look); fast = 1; slowDB = 0; slow = 1
+        low.update(repeating: 0, count: Self.look + 2); when.update(repeating: 0, count: Self.look + 2)
+        i = 0; head = 0; tail = 0; sum = Double(Self.look); fast = 0; near = 0; far = 0
     }
     func process(_ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ n: Int) {
         guard p[0] > 0 else { return }
         let drive = p[1], top = p[2], isp = p[3] > 0, M = Self.line - 1, N = Self.look, cap = N + 2
-        let quick = Float(exp(-1 / (0.045 * sampleRate)))
-        let into = 1 - exp(-16 / (0.25 * sampleRate)), back = 1 - exp(-16 / (0.7 * sampleRate))
+        // 本物に測定用の音を通し、戻り方を合わせた値（秒）
+        let quick = Float(exp(-1 / (0.0013 * sampleRate)))
+        let nearUp = exp(-1 / (0.0308 * sampleRate)), nearDown = exp(-1 / (0.3746 * sampleRate))
+        let farUp = exp(-1 / (0.00385 * sampleRate)), farDown = exp(-1 / (2.212 * sampleRate))
         for s in 0..<n {
             dl[i & M] = l[s] * drive; dr[i & M] = r[s] * drive
             // 見る位置は6サンプル前。前後の音から、サンプルの間の高さも計算する
@@ -54,19 +56,15 @@ final class MaxUnit {
                     peak = max(peak, abs(a), abs(b))
                 }
             }
-            let want: Float = peak > 1 ? 1 / peak : 1
-            while tail > head, low[(tail - 1) % cap] >= want { tail -= 1 }
-            low[tail % cap] = want; when[tail % cap] = i; tail += 1
+            while tail > head, low[(tail - 1) % cap] <= peak { tail -= 1 }
+            low[tail % cap] = peak; when[tail % cap] = i; tail += 1
             while when[head % cap] < i - N { head += 1 }
             let held = low[head % cap]
-            // 短い山はすぐ戻し、長くつぶれているときはゆっくり戻す
-            fast = held < fast ? held : held + (fast - held) * quick
-            if i & 15 == 0 {
-                let d = -20 * log10(Double(fast)) * 1.05
-                slowDB += (d - slowDB) * (d > slowDB ? into : back)
-                slow = Float(pow(10, -slowDB / 20))
-            }
-            let g = min(fast, slow), k = i % N
+            // 一瞬の山はすぐ戻す。その山の高さをゆっくり追い、上限を超えている間は、その分だけ下げたままにする
+            fast = held > fast ? held : held + (fast - held) * quick
+            let v = Double(fast)
+            near = v + (near - v) * (v > near ? nearUp : nearDown); far = v + (far - v) * (v > far ? farUp : farDown)
+            let g = Float(1 / max(1, v, near * 1.003, far * 0.403)), k = i % N
             sum += Double(g) - Double(box[k]); box[k] = g
             let gain = Float(sum / Double(N)) * top, o = i - Self.taps - N
             l[s] = o < 0 ? 0 : max(-top, min(top, dl[o & M] * gain)); r[s] = o < 0 ? 0 : max(-top, min(top, dr[o & M] * gain))
