@@ -646,7 +646,22 @@ struct ObjectSheet: View {
             .toolbar { Button("完了") { dismiss() } }
         }
     }
-    private var words: some View {
+    private var pace: some View {
+        Menu("拍に合わせる") {
+            ForEach([(0.125, "1/8拍"), (0.25, "1/4拍"), (1.0 / 3, "1/3拍"), (0.5, "1/2拍"), (1, "1拍")], id: \.0) { b, name in
+                Button("1文字を\(name)ごとに") { let p = editor.project; editor.editObject(id) { $0.caption.typing.each = p.seconds($0.beat + b) - p.seconds($0.beat) } }
+            }
+            Button("最後の文字が終わりで出きるように") {
+                let p = editor.project
+                editor.editObject(id) { o in
+                    let n = o.caption.letters.count; guard n > 1 else { return }
+                    let one = o.caption.typing.total(1), long = p.seconds(o.beat + o.length) - p.seconds(o.beat)
+                    o.caption.typing.each = max(0.005, (long - one) / Double(n - 1))
+                }
+            }
+        }
+    }
+    @ViewBuilder private var words: some View {
         Section("文字") {
             TextField("文字", text: bind(\.caption.text), axis: .vertical).lineLimit(1...6)
             let c = (editor.object(id) ?? VisualObject()).caption
@@ -657,14 +672,44 @@ struct ObjectSheet: View {
                 if UIFont(name: f, size: 20) == nil { Text("このフォントは今入っていないので、\(c.face.label)で表示しています").font(.caption).foregroundStyle(.orange) }
                 else { let lack = FontShelf.missing(c.text, in: f); if !lack.isEmpty { Text("このフォントに入っていない文字：\(String(lack.prefix(20)))（別の書体で表示されます）").font(.caption).foregroundStyle(.orange) } }
             }
-            Picker("そろえ方", selection: bind(\.caption.lineup)) { ForEach(Lineup.allCases) { Image(systemName: $0.icon).tag($0) } }.pickerStyle(.segmented)
+            Toggle("縦書き", isOn: Binding(get: { c.tall }, set: { v in editor.editObject(id) { $0.caption.tall = v; if v, $0.caption.lineup == .center { $0.caption.lineup = .left } else if !v, $0.caption.lineup == .left { $0.caption.lineup = .center } } }))
+            Picker("そろえ方", selection: bind(\.caption.lineup)) {
+                ForEach(Lineup.allCases) { if c.tall { Text($0 == .left ? "上" : $0 == .center ? "中央" : "下").tag($0) } else { Image(systemName: $0.icon).tag($0) } }
+            }.pickerStyle(.segmented)
             Knob(title: "大きさ", value: bind(\.caption.size), range: 0.02...0.8, format: "%.3f")
             Knob(title: "字の間隔", value: bind(\.caption.spacing), range: -0.2...1, format: "%.2f")
             Knob(title: "行の間", value: bind(\.caption.leading), range: 0...2, format: "%.2f")
             ColorPicker("文字の色", selection: paint(\.caption.color), supportsOpacity: false)
+        }
+        let c = (editor.object(id) ?? VisualObject()).caption
+        Section("縁") {
             ColorPicker("縁の色", selection: paint(\.caption.edge), supportsOpacity: false)
             Knob(title: "縁の太さ", value: bind(\.caption.width), range: 0...0.4, format: "%.2f")
+            Toggle("外側にもう1本", isOn: bind(\.caption.rim.on))
+            if c.rim.on {
+                ColorPicker("外側の縁の色", selection: paint(\.caption.rim.color), supportsOpacity: false)
+                Knob(title: "外側の縁の太さ", value: bind(\.caption.rim.width), range: 0...0.4, format: "%.2f")
+            }
         }
+        Section("影") {
+            Toggle("影をつける", isOn: bind(\.caption.shade.on))
+            if c.shade.on {
+                ColorPicker("影の色", selection: paint(\.caption.shade.color), supportsOpacity: false)
+                Knob(title: "影の濃さ", value: bind(\.caption.shade.opacity), range: 0...1, format: "%.2f")
+                Knob(title: "影の横のずれ", value: bind(\.caption.shade.x), range: -0.5...0.5, format: "%.2f")
+                Knob(title: "影の縦のずれ", value: bind(\.caption.shade.y), range: -0.5...0.5, format: "%.2f")
+                Knob(title: "影のぼかし", value: bind(\.caption.shade.blur), range: 0...0.5, format: "%.2f")
+            }
+        }
+        Section {
+            Toggle("1文字ずつ出す", isOn: bind(\.caption.typing.on))
+            if c.typing.on {
+                Picker("出し方", selection: bind(\.caption.typing.style)) { ForEach(Typing.Style.allCases) { Text($0.label).tag($0) } }
+                Knob(title: "次の文字まで（秒）", value: bind(\.caption.typing.each), range: 0.005...1, format: "%.3f")
+                if c.typing.style != .cut { Knob(title: "1文字が出きるまで（秒）", value: bind(\.caption.typing.fade), range: 0.02...1, format: "%.2f") }
+                pace
+            }
+        } footer: { if c.typing.on { Text(String(format: "全部出るまで %.2f秒（%d文字）", c.typing.total(c.letters.count), c.letters.count)) } }
     }
     private func film(_ o: VisualObject) -> some View {
         let m = editor.project.media.first { $0.id == o.media }

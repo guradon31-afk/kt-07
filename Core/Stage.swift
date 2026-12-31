@@ -186,6 +186,7 @@ struct Layer: Equatable {
     var wide = 1.0
     var scale = 1.0, dx = 0.0, dy = 0.0, turn = 0.0, opacity = 1.0
     var skewX = 0.0, skewY = 0.0
+    var reveal: Double?             // 1文字ずつ出している途中の時刻
     var warp: Warp?                 // 場面の切り替え。ここまでに描いた画面をゆがませる
 
     /// 画面全体を隙間なく覆っているか
@@ -367,6 +368,7 @@ struct Stage {
             if let o = r.object {
                 l.flipX = o.flipX; l.flipY = o.flipY; l.turn += o.turn
                 if o.kind != .movie { l.object = o }
+                if o.kind == .text, o.caption.typing.on { l.reveal = o.caption.typing.reveal(t - c.start, o.caption.letters.count) }
                 if o.leave.on, o.leave.seconds > 0, c.end - t < o.leave.seconds { l.shift(o.leave, o.leave.ease.at(1 - (c.end - t) / o.leave.seconds)) }
                 l.skewX = o.skewX; l.skewY = o.skewY
                 let p = r.pose(t); if !o.keys.isEmpty { l.pose(p) }

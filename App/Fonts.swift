@@ -164,7 +164,7 @@ struct FontPicker: View {
             if find.isEmpty {
                 Section("標準") {
                     ForEach(Typeface.allCases) { t in
-                        line(t.label, Drawing.font(t, 24), on: caption.font == nil && caption.face == t, lack: "") { pick(t, nil) }
+                        line(t.label, Lettering.font(t, 24), on: caption.font == nil && caption.face == t, lack: "") { pick(t, nil) }
                     }
                 }
             }
