@@ -19,9 +19,11 @@ enum MediaIO {
         return r == KERN_SUCCESS ? Int(info.phys_footprint) / 1_048_576 : 0
     }
 
+    /// MP3などを途中から読んでも、位置がずれないようにする
+    private static let exact: [String: Any] = [AVURLAssetPreferPreciseDurationAndTimingKey: true]
     /// 指定範囲だけを48kHzで読む。大きな動画でもメモリを使いすぎない
     static func read(_ url: URL, from start: Double, to end: Double?, rate: Double = sampleRate, chunk: (UnsafeBufferPointer<Float>, Int) -> Void) async throws {
-        let asset = AVURLAsset(url: url)
+        let asset = AVURLAsset(url: url, options: exact)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { throw AppError("音声が入っていません") }
         let reader = try AVAssetReader(asset: asset)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
@@ -95,7 +97,7 @@ enum MediaIO {
                 guard await size(dest, still: true) != nil else { throw AppError("画像を読めません") }
                 return Media(name: name, file: file, duration: 0, hasVideo: false, still: true)
             }
-            let asset = AVURLAsset(url: dest)
+            let asset = AVURLAsset(url: dest, options: exact)
             let sound = try await !asset.loadTracks(withMediaType: .audio).isEmpty
             let video = try await !asset.loadTracks(withMediaType: .video).isEmpty
             guard video || sound else { throw AppError("映像も音声も入っていません") }

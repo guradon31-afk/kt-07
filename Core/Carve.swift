@@ -93,6 +93,40 @@ extension Project {
     }
 }
 
+extension Project {
+    /// 選んだ音声のフェードを消す。重なりで自動的に付く分も付かないようにする
+    mutating func cutFades(_ ids: Set<UUID>, head: Bool, tail: Bool) {
+        for k in tracks.indices where tracks[k].items.contains(where: { ids.contains($0.id) }) {
+            unshareFades(k)
+            let now = placed(tracks[k])
+            for i in tracks[k].items.indices where ids.contains(tracks[k].items[i].id) {
+                guard let p = now.first(where: { $0.item.id == tracks[k].items[i].id }) else { continue }
+                var x = tracks[k].items[i]
+                if (head && p.fadeIn.length > x.fadeIn.length + 1e-9) || (tail && p.fadeOut.length > x.fadeOut.length + 1e-9) {
+                    // 自動フェードを切るので、残す側は今の長さを書き込んでおく
+                    x.noAutoFade = true; x.fadeIn = p.fadeIn; x.fadeOut = p.fadeOut
+                }
+                if head { x.fadeIn.length = 0 }
+                if tail { x.fadeOut.length = 0 }
+                tracks[k].items[i] = x
+            }
+        }
+    }
+    /// 新しく置いたときと同じ、ごく短いフェードに戻す
+    mutating func resetFades(_ ids: Set<UUID>) {
+        for k in tracks.indices where tracks[k].items.contains(where: { ids.contains($0.id) }) {
+            unshareFades(k)
+            for i in tracks[k].items.indices where ids.contains(tracks[k].items[i].id) { tracks[k].items[i].fadeIn = Fade(); tracks[k].items[i].fadeOut = Fade(); tracks[k].items[i].noAutoFade = false }
+        }
+    }
+    /// トラック全体のフェードを使っているときは、各音声に写してから1つずつ変えられるようにする
+    private mutating func unshareFades(_ k: Int) {
+        guard tracks[k].fadeOn else { return }
+        for i in tracks[k].items.indices { tracks[k].items[i].fadeIn = tracks[k].fadeIn; tracks[k].items[i].fadeOut = tracks[k].fadeOut }
+        tracks[k].fadeOn = false
+    }
+}
+
 // MARK: 音声のコピーと貼り付け
 
 /// コピーした音声。ほかのプロジェクトにも貼れるように、使っている素材の控えも持つ

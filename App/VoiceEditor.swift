@@ -76,7 +76,7 @@ struct VoiceEditor: View {
                         Canvas { ctx, s in draw(ctx, s) }
                         TimelineView(.animation(paused: playedAt == nil)) { tl in
                             Canvas { ctx, s in
-                                let t = playedAt.map { cursor + tl.date.timeIntervalSince($0) } ?? cursor
+                                let _ = tl.date, t = playedAt == nil ? cursor : cursor + (editor.player.previewed ?? 0)
                                 ctx.fill(Path(CGRect(x: x(min(t, edit.outLength), s), y: 0, width: 1.5, height: Double(s.height))), with: .color(.green))
                             }
                         }.allowsHitTesting(false)
@@ -108,7 +108,7 @@ struct VoiceEditor: View {
             .task(id: edit) { await rebuild() }
             .task(id: playedAt) {
                 guard playedAt != nil else { return }
-                try? await Task.sleep(for: .seconds(max(0.05, edit.outLength - cursor)))
+                try? await Task.sleep(for: .seconds(max(0.05, edit.outLength - cursor) + editor.player.delay))
                 if !Task.isCancelled { playedAt = nil }
             }
             .alert("シンセ化", isPresented: $asking) {

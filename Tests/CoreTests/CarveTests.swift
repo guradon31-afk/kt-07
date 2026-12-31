@@ -88,3 +88,22 @@ final class CarveTests: XCTestCase {
         let r = p.copied([], track: id[1], range: 6...8)!; XCTAssertEqual(r.length, 2); XCTAssertEqual(r.rows[0].items.map(\.beat), [0]); XCTAssertEqual(r.rows[0].items[0].length, 1); XCTAssertNil(p.copied([])); XCTAssertNil(p.copied([], track: id[2], range: 0...9))
     }
 }
+
+final class FadeCutTests: XCTestCase {
+    func testCut() {
+        var p = Project(name: "a"); p.tempo = [TempoEvent(beat: 0, bpm: 60)]; p.media = [Media(name: "m", file: "m", duration: 9, hasVideo: false)]
+        func item(_ b: Double, _ n: Double) -> Item { Item(beat: b, length: n, takes: [Take(media: p.media[0].id)]) }
+        var t = Track(name: "t", mode: .items); t.items = [item(0, 1), item(0.8, 1), item(3, 1)]; p.tracks = [t]
+        let ids = t.items.map(\.id)
+        func at(_ k: Int) -> Placed { p.placed(p.tracks[0]).first { $0.item.id == ids[k] }! }
+        p.cutFades([ids[2]], head: false, tail: true); XCTAssertEqual(at(2).fadeOut.length, 0); XCTAssertEqual(at(2).fadeIn.length, 0.01); XCTAssertFalse(at(2).item.noAutoFade)
+        // 重なりで付いた自動フェードも消え、反対側は変わらない
+        XCTAssertEqual(at(0).fadeOut.length, 0.2, accuracy: 1e-9); p.cutFades([ids[0]], head: false, tail: true)
+        XCTAssertEqual(at(0).fadeOut.length, 0); XCTAssertEqual(at(0).fadeIn.length, 0.01); XCTAssertEqual(at(1).fadeIn.length, 0.2, accuracy: 1e-9)
+        p.cutFades([ids[1]], head: false, tail: true); XCTAssertEqual(at(1).fadeIn.length, 0.2, accuracy: 1e-9); XCTAssertEqual(at(1).fadeOut.length, 0)
+        p.resetFades(Set(ids)); XCTAssertEqual(at(0).fadeOut.length, 0.2, accuracy: 1e-9); XCTAssertEqual(at(2).fadeOut.length, 0.01)
+        // トラックのフェードを使っているときは、ほかの音声の分を残す
+        p.tracks[0].fadeOn = true; p.tracks[0].fadeOut.length = 0.3; p.cutFades([ids[2]], head: true, tail: true)
+        XCTAssertFalse(p.tracks[0].fadeOn); XCTAssertEqual(at(2).fadeOut.length, 0); XCTAssertEqual(at(1).fadeOut.length, 0.3, accuracy: 1e-9)
+    }
+}

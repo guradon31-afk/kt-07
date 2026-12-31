@@ -246,6 +246,12 @@ struct ArrangeView: View {
                     Button("選んだものの長さを範囲にする", systemImage: "arrow.left.and.right") { editor.rangeFromPicked() }
                 }
                 act("声の加工", "waveform.and.mic", editor.picked.count == 1) { if let id = editor.picked.first { Task { voice = await editor.voiceDraft(id) } } }
+                more("フェード", "line.diagonal") {
+                    Button("フェードアウトを消す", systemImage: "speaker.wave.3") { let p = editor.picked; editor.edit { $0.cutFades(p, head: false, tail: true) } }
+                    Button("フェードインを消す", systemImage: "speaker.wave.3") { let p = editor.picked; editor.edit { $0.cutFades(p, head: true, tail: false) } }
+                    Button("両方消す", systemImage: "xmark") { let p = editor.picked; editor.edit { $0.cutFades(p, head: true, tail: true) } }
+                    Button("最初の状態に戻す", systemImage: "arrow.uturn.backward") { let p = editor.picked; editor.edit { $0.resetFades(p) } }
+                }.disabled(editor.picked.isEmpty)
                 act("コピー", "doc.on.doc", !editor.picked.isEmpty || editor.range != nil) { editor.copyPicked() }
                 act("貼り付け", "doc.on.clipboard", ClipBoard.shared.item != nil) { editor.paste() }
                 act("複製", "plus.square.on.square", !editor.picked.isEmpty) { editor.duplicatePicked() }

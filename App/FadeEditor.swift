@@ -22,7 +22,8 @@ struct FadeEditor: View {
     @State private var from: Double?
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            NumberRow(title: title + "（秒）", value: $fade.length, step: 0.01, range: 0...60)
+            HStack { Text(title); Spacer(); Button("消す") { fade.length = 0 }.buttonStyle(.bordered).controlSize(.small).disabled(fade.length == 0) }
+            NumberRow(title: "長さ（秒）", value: $fade.length, step: 0.01, range: 0...60)
             HStack(spacing: 10) {
                 Canvas { ctx, s in
                     let r = CGRect(x: 2, y: 2, width: s.width - 4, height: s.height - 4)
