@@ -10,12 +10,24 @@ final class PeakTests: XCTestCase {
     }
     func power(_ x: ArraySlice<Float>, _ f: Double) -> Double {
         var c = 0.0, s = 0.0
-        for (i, v) in x.enumerated() { let w = 0.5 - 0.5 * cos(2 * .pi * Double(i) / Double(x.count)), p = 2 * .pi * f * Double(i) / 48000; c += Double(v) * w * cos(p); s += Double(v) * w * sin(p) }
+        let turn: Double = 2 * Double.pi, size = Double(x.count)
+        for (i, v) in x.enumerated() {
+            let t = Double(i), w: Double = 0.5 - 0.5 * cos(turn * t / size), p: Double = turn * f * t / 48000, a: Double = Double(v) * w
+            c += a * cos(p); s += a * sin(p)
+        }
         return (c * c + s * s).squareRoot() * 4 / Double(x.count)
+    }
+    func tones(_ parts: [(Double, Double)], _ n: Int) -> [Float] {
+        var x = [Float](repeating: 0, count: n)
+        for (f, g) in parts {
+            let w: Double = 2 * Double.pi * f / 48000
+            for i in 0..<n { let v: Double = g * sin(w * Double(i)); x[i] += Float(v) }
+        }
+        return x
     }
     func testChordKeepsLevelAndPitch() {
         let f = [220.0, 277.2, 329.6]
-        let x = (0..<96000).map { i in Float(f.reduce(0) { $0 + 0.2 * sin(2 * .pi * $1 * Double(i) / 48000) }) }
+        let x = tones(f.map { ($0, 0.2) }, 96000)
         for (rate, pitch) in [(0.5, 0.0), (0.15, 0), (2, 0), (1, 7), (1, -12), (0.7, 3)] {
             let n = Int(96000 / rate), y = run(x, n, pitch: pitch).0
             for v in f { XCTAssertEqual(power(y[(n / 4)..<(n / 4 + 24000)], v * pow(2, pitch / 12)), 0.2, accuracy: 0.02, "\(rate) \(pitch)") }
@@ -26,12 +38,13 @@ final class PeakTests: XCTestCase {
         for c in [12000, 30000] { for i in 0..<6 { x[c + i] = i % 2 == 0 ? 0.8 : -0.8 } }
         let y = run(x, 96000).0
         for c in [24000, 60000] {
-            let e = y[(c - 2400)..<(c + 2400)].reduce(0) { $0 + $1 * $1 }, near = y[(c - 60)..<(c + 60)].reduce(0) { $0 + $1 * $1 }
+            var e: Float = 0, near: Float = 0
+            for i in (c - 2400)..<(c + 2400) { let v = y[i] * y[i]; e += v; if abs(i - c) <= 60 { near += v } }
             XCTAssertGreaterThan(e, 1); XCTAssertGreaterThan(near / e, 0.95)
         }
     }
     func testSidesStayInPhase() {
-        let x = (0..<48000).map { Float(0.4 * sin(Double($0) * 0.031) + 0.2 * sin(Double($0) * 0.083)) }
+        let x = tones([(237, 0.4), (634, 0.2)], 48000)
         let (l, r) = run(x, 80000, side: x.map { $0 * 0.5 }, pitch: 4)
         for i in stride(from: 2000, to: 78000, by: 97) { XCTAssertEqual(l[i] * 0.5, r[i], accuracy: 0.002) }
         let (a, b) = run(x, 80000, side: x.map { -$0 })
@@ -40,10 +53,12 @@ final class PeakTests: XCTestCase {
     }
     func testKeepsVowelColour() {
         // 150Hzの声に、700Hzの響き
-        let x = (0..<96000).map { i in Float((1...30).reduce(0.0) { s, k in let f = 150 * Double(k); return s + 0.1 / (1 + pow((f - 700) / 150, 2)) * sin(2 * .pi * f * Double(i) / 48000) }) }
+        var parts: [(Double, Double)] = []
+        for k in 1...30 { let f: Double = 150 * Double(k), d: Double = (f - 700) / 150; parts.append((f, 0.1 / (1 + d * d))) }
+        let x = tones(parts, 96000)
         func centre(_ y: [Float], _ f0: Double) -> Double {
             var a = 0.0, b = 0.0
-            for k in 1...12 { let p = pow(power(y[30000..<54000], f0 * Double(k)), 2); a += p * f0 * Double(k); b += p }
+            for k in 1...12 { let f: Double = f0 * Double(k), v: Double = power(y[30000..<54000], f), p: Double = v * v; a += p * f; b += p }
             return a / b
         }
         let up = pow(2, 5.0 / 12), was = centre(x, 150)
