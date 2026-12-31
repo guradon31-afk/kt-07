@@ -261,7 +261,7 @@ struct ReverbSection: View {
         Section {
             Toggle("使う", isOn: $r.on)
             if r.on {
-                Picker("種類", selection: Binding(get: { r.kind }, set: { r.kind = $0; r.decay = $0.seconds })) { ForEach(Reverb.Kind.allCases) { Text($0.label).tag($0) } }
+                Picker("種類", selection: Binding(get: { r.kind }, set: { r.pick($0) })) { ForEach(Reverb.Kind.allCases) { Text($0.label).tag($0) } }
                 Knob(title: "響きの量（%）", value: $r.wet, range: 0...100, format: "%.0f")
                 Knob(title: "原音の量（%）", value: $r.dry, range: 0...100, format: "%.0f")
                 Knob(title: "響きの長さ（秒）", value: $r.decay, range: 0.1...10)
@@ -276,7 +276,7 @@ struct ReverbSection: View {
                     Knob(title: "高音カット（Hz）", value: $r.highCut, range: 1000...20000, format: "%.0f")
                 }
             }
-        } header: { Text("リバーブ") }
+        } header: { Text("リバーブ") } footer: { if r.on, r.kind == .karma { Text("本物のWetの目盛り（0〜127）は、1.27で割ると響きの量（%）になります。Wet 30なら24%、100なら79%です。本物のDecay 19が1.5秒にあたります") } }
     }
 }
 

@@ -56,6 +56,19 @@ final class SpaceTests: XCTestCase {
             XCTAssertGreaterThan(db(b[24000...]) - db(a[24000...]), -3, "\(f)")
         }
     }
+    func testMatches() {
+        // 本物を測った値：4声・揺れ20%の響きは約12msに散り、左右の似方は広がり50%で0.84、100%で0。大きさは変わらない
+        let noise = (0..<96000).map { _ in Float.random(in: -0.3...0.3) }
+        for (w, alike) in [(0.0, 1.0), (50, 0.84), (100, 0)] {
+            let (l, r) = ch(noise) { $0.voices = 4; $0.rate = 1; $0.depth = 20; $0.levelRate = 1; $0.levelDepth = 50; $0.lowCut = 20; $0.highCut = 20_000; $0.width = w; $0.wet = 100; $0.dry = 0 }
+            var c = 0.0; for i in l.indices { c += Double(l[i] * r[i]) }
+            XCTAssertEqual(c / 96000 / pow(10, (db(l[...]) + db(r[...])) / 20), alike, accuracy: 0.08); XCTAssertEqual(db(l[...]), db(noise[...]) - 1.4, accuracy: 0.6)      // 本物も、20kHzより上が落ちる分だけ下がる
+        }
+        // KarmaFX型：Wet 100の一瞬の音に対する大きさ
+        var x = [Float](repeating: 0, count: 100); x[0] = 1
+        var v = Reverb(); v.on = true; v.pick(.karma); v.wet = 100 / 1.27; v.dry = 0; var l = x, r: [Float]? = nil; v.apply(&l, &r)
+        for (ms, want) in [(100, -40.6), (200, -44.7), (300, -49.0), (400, -53.1)] { let a = ms * 48; XCTAssertEqual((db(l[a..<(a + 960)]) + db(r![a..<(a + 960)])) / 2, want, accuracy: 1.5, "\(ms)") }
+    }
     func testPeak() {
         let x = (0..<48000).map { Float(sin(Double($0) * 0.05)) * ($0 % 12000 < 1000 ? 0.9 : 0.2) }
         var l = x, r: [Float]? = x; var p = Peak(); p.on = true; p.threshold = -12; p.ceiling = -1; p.release = 40; p.apply(&l, &r)

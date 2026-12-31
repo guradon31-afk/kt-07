@@ -13,14 +13,14 @@ struct Chorus: Codable, Hashable {
 
 struct Reverb: Codable, Hashable {
     enum Kind: Int, Codable, CaseIterable, Identifiable {
-        case booth, room, studio, plate, chamber, hall, warmHall, bigHall, church, space
+        case booth, room, studio, plate, chamber, hall, warmHall, bigHall, church, space, karma
         var id: Int { rawValue }
-        var label: String { ["小部屋", "部屋", "スタジオ", "プレート", "チェンバー", "ホール", "暖かいホール", "大ホール", "教会", "宇宙"][rawValue] }
+        var label: String { ["小部屋", "部屋", "スタジオ", "プレート", "チェンバー", "ホール", "暖かいホール", "大ホール", "教会", "宇宙", "KarmaFX型"][rawValue] }
         /// 広さ、初期反射の強さ、響きの最初のこもり具合
         var shape: (size: Double, early: Double, dull: Double) {
-            [(0.35, 1.2, 0.2), (0.55, 1.0, 0.25), (0.7, 0.9, 0.1), (0.6, 0.15, 0), (0.85, 0.7, 0.15), (1.2, 0.6, 0.15), (1.3, 0.5, 0.5), (1.7, 0.45, 0.2), (2.2, 0.35, 0.3), (2.8, 0.1, 0.1)][rawValue]
+            [(0.35, 1.2, 0.2), (0.55, 1.0, 0.25), (0.7, 0.9, 0.1), (0.6, 0.15, 0), (0.85, 0.7, 0.15), (1.2, 0.6, 0.15), (1.3, 0.5, 0.5), (1.7, 0.45, 0.2), (2.2, 0.35, 0.3), (2.8, 0.1, 0.1), (0.6, 1, 0)][rawValue]
         }
-        var seconds: Double { [0.4, 0.8, 1.0, 1.6, 1.4, 2.2, 2.4, 3.2, 5, 9][rawValue] }
+        var seconds: Double { [0.4, 0.8, 1.0, 1.6, 1.4, 2.2, 2.4, 3.2, 5, 9, 1.5][rawValue] }
     }
     var on = false
     var kind = Kind.hall
@@ -30,6 +30,16 @@ struct Reverb: Codable, Hashable {
     var lowCut = 150.0, highCut = 12_000.0
     var width = 100.0
     var wet = 30.0, dry = 100.0
+
+    mutating func pick(_ k: Kind) {
+        kind = k; decay = k.seconds
+        // 本物の初期設定（Decay 19・Damping 63・Early Reflection 127・Diffusion 127）と同じ状態にする
+        if k == .karma { damping = 50; early = 100; diffusion = 100; preDelay = 0; feedback = 0; lowCut = 20; highCut = 20_000; width = 100 }
+    }
+    /// KarmaFX型の初期反射（48kHzでの位置と大きさ）。本物に一瞬の音を通して測った値
+    fileprivate static let karmaWait = 500, karmaLate: Float = 1.31
+    fileprivate static let karmaL: [(Int, Float)] = [(236, -0.12), (237, -0.4), (239, 0.1), (241, -0.08), (408, 0.17), (506, -0.08), (507, -0.15), (600, 0.16), (677, -0.16), (766, 0.06), (767, 0.16), (850, -0.13), (851, -0.08), (852, 0.06), (902, -0.08), (903, -0.53), (905, 0.13), (907, -0.11), (915, 0.08), (916, 0.12), (917, -0.06), (984, -0.09), (985, -0.14), (1154, 0.11), (1155, 0.08), (1229, 0.08), (1230, 0.08), (1348, -0.15), (1425, 0.08), (1518, 0.06), (1519, 0.12), (1595, 0.3), (1596, 0.17), (1597, -0.1), (1599, 0.07), (1632, -0.13), (1685, -0.11), (1857, 0.1), (1903, 0.06), (1908, 0.1), (1909, 0.16), (1996, 0.07), (2004, -0.11), (2097, 0.06), (2130, -0.08), (2131, -0.17), (2138, 0.11), (2261, -0.11), (2262, -0.09), (2268, -0.09), (2377, -0.06), (2529, 0.06), (2575, -0.1), (2577, 0.06), (2784, 0.06), (2810, -0.22), (2812, 0.07), (2940, 0.1), (2941, 0.12), (3011, 0.08), (3058, -0.12), (3225, -0.06), (3254, 0.07), (3490, 0.15), (3491, 0.07), (3492, -0.07), (3738, -0.09), (3739, -0.06), (3740, 0.07), (3930, -0.07)]
+    fileprivate static let karmaR: [(Int, Float)] = [(249, 0.1), (250, 0.41), (252, -0.1), (254, 0.08), (408, 0.16), (506, 0.08), (507, 0.14), (600, -0.16), (601, -0.06), (677, -0.17), (767, 0.16), (850, 0.14), (851, 0.07), (915, -0.09), (916, -0.11), (917, 0.06), (968, -0.44), (969, -0.25), (970, 0.18), (973, -0.08), (974, 0.07), (984, -0.09), (985, -0.14), (1154, 0.1), (1177, 0.13), (1178, 0.06), (1348, 0.15), (1519, -0.07), (1632, -0.13), (1685, -0.13), (1687, -0.11), (1688, -0.27), (1690, 0.06), (1857, 0.11), (1895, -0.11), (1896, -0.17), (1897, 0.06), (1987, 0.23), (1989, -0.06), (1995, 0.06), (1996, 0.1), (2004, 0.12), (2138, -0.09), (2267, 0.06), (2268, 0.08), (2377, -0.06), (2405, -0.19), (2528, -0.06), (2529, -0.07), (2620, -0.11), (2621, -0.11), (2705, -0.22), (2706, -0.2), (2707, 0.1), (2710, -0.06), (2776, -0.07), (2784, -0.08), (2803, -0.12), (2804, -0.09), (2918, -0.06), (3010, 0.07), (3123, -0.1), (3124, -0.05), (3218, -0.05), (3339, -0.06), (3430, -0.11), (3431, -0.07), (3528, 0.11), (3626, 0.09), (3848, -0.08)]
 }
 
 /// 長さを後から変えられる遅延
@@ -42,59 +52,101 @@ private struct Rand { var s: UInt64
     mutating func next() -> Double { s = s &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407; return Double(s >> 33) / Double(1 << 31) }
 }
 
+/// 音を、高さごとの大きさは変えずに、短い時間の中へ細かく散らす
+private enum Scatter {
+    static let length = 512, size = 2048
+    /// 高さごとに時間のずれ方が違う、短い響き
+    static func make(_ rng: inout Rand) -> [Double] {
+        var re = [Double](repeating: 0, count: length), im = re
+        for k in 1..<(length / 2) {
+            let t = 2 * Double.pi * rng.next()
+            re[k] = cos(t); im[k] = sin(t); re[length - k] = re[k]; im[length - k] = -im[k]
+        }
+        re[0] = 1; re[length / 2] = 1
+        turn(&re, &im, back: true)
+        // 後ろへいくほど少し弱くする。全体の大きさは1にそろえる
+        for i in 0..<length { re[i] *= 1 - 0.55 * Double(i) / Double(length) }
+        let e = re.reduce(0) { $0 + $1 * $1 }.squareRoot()
+        return re.map { $0 / e }
+    }
+    static func run(_ x: [Float], _ h: [Double]) -> [Float] {
+        let n = x.count, hop = size - length
+        var out = [Float](repeating: 0, count: n), a = h + [Double](repeating: 0, count: size - h.count), b = [Double](repeating: 0, count: size)
+        turn(&a, &b, back: false)
+        var re = b, im = b, at = 0
+        while at < n {
+            // 2区間を実部と虚部に入れて、一度に計算する
+            for i in 0..<size { re[i] = i < hop && at + i < n ? Double(x[at + i]) : 0; im[i] = i < hop && at + hop + i < n ? Double(x[at + hop + i]) : 0 }
+            turn(&re, &im, back: false)
+            for i in 0..<size { let u = re[i] * a[i] - im[i] * b[i]; im[i] = re[i] * b[i] + im[i] * a[i]; re[i] = u }
+            turn(&re, &im, back: true)
+            for i in 0..<size { if at + i < n { out[at + i] += Float(re[i]) }; if at + hop + i < n { out[at + hop + i] += Float(im[i]) } }
+            at += hop * 2
+        }
+        return out
+    }
+    /// フーリエ変換。backは逆向き（長さで割る）
+    static func turn(_ re: inout [Double], _ im: inout [Double], back: Bool) {
+        let n = re.count
+        re.withUnsafeMutableBufferPointer { r in im.withUnsafeMutableBufferPointer { m in
+            var j = 0
+            for i in 1..<n { var b = n >> 1; while j & b != 0 { j ^= b; b >>= 1 }; j |= b; if i < j { r.swapAt(i, j); m.swapAt(i, j) } }
+            var len = 2
+            while len <= n {
+                let half = len / 2, w = (back ? 2 : -2) * Double.pi / Double(len)
+                for k in 0..<half {
+                    let c = cos(w * Double(k)), s = sin(w * Double(k)); var i = k
+                    while i < n { let q = i + half, x = r[q] * c - m[q] * s, y = r[q] * s + m[q] * c; r[q] = r[i] - x; m[q] = m[i] - y; r[i] += x; m[i] += y; i += len }
+                }
+                len <<= 1
+            }
+            if back { for i in 0..<n { r[i] /= Double(n); m[i] /= Double(n) } }
+        } }
+    }
+}
+
 extension Chorus {
     func apply(_ l: inout [Float], _ r: inout [Float]?) {
         guard on, !l.isEmpty else { return }
         let inR = r ?? l, n = l.count, V = max(1, min(6, voices))
         var wetL = [Float](repeating: 0, count: n), wetR = wetL
         let hz = max(0.02, rate), swing = min(0.03, (pow(2, 50 * depth / 100 / 1200) - 1) / (2 * .pi * hz)) * sampleRate
-        let pre = preDelay / 1000 * sampleRate, w = Float(max(0, min(1, width / 100)))
+        let base = preDelay / 1000 * sampleRate + swing + 2
+        // 広がり50%で左右の似方が0.84、100%で0になる（本物を測った値）
+        let alike = 1 - pow(max(0, min(1, width / 100)), 2.64), apart = max(0, 1 - alike * alike).squareRoot()
+        let dip = levelDepth / 100, even = ((1 - dip / 2) * (1 - dip / 2) + dip * dip / 8).squareRoot()
         var rng = Rand(s: 7)
         for v in 0..<V {
-            // 声ごとに違う位相の回転を通すので、重ねても特定の高さが消えにくい
-            var stages: [(Double, Double)] = []
-            for _ in 0..<6 {
-                let f = 150 * pow(60, rng.next()), q = 0.5 + rng.next() * 1.2, a = tan(.pi * f / sampleRate)
-                let d = 1 + a / q + a * a
-                stages.append((2 * (a * a - 1) / d, (1 - a / q + a * a) / d))
-            }
-            let phase = rng.next(), slow = rng.next(), pace = 0.85 + 0.3 * rng.next()
-            let base = pre + swing + (4 + 5 * Double(v) + 3 * rng.next()) / 1000 * sampleRate
-            func voice(_ x: [Float], _ out: inout [Float], _ shift: Double) {
-                var z = [Double](repeating: 0, count: 12)
-                x.withUnsafeBufferPointer { p in out.withUnsafeMutableBufferPointer { o in
-                    let step = 2 * Double.pi * hz * pace / sampleRate, astep = 2 * Double.pi * levelRate / sampleRate
-                    var d = 0.0, g = 0.0
-                    for i in 0..<n {
-                        let turn: Double = step * Double(i) + 2 * Double.pi * (phase + shift)
-                        if i & 15 == 0 {
-                            d = base + swing * sin(turn)
-                            let late: Double = astep * Double(i) + 2 * Double.pi * (slow + shift), wave: Double = 0.5 + 0.5 * sin(late)
-                            g = 1 - levelDepth / 100 * wave
-                        } else { d += swing * step * cos(turn) }
-                        let s = Double(i) - d
-                        var y = 0.0
-                        if s >= 1, Int(s) + 2 < n {
-                            let k = Int(s), f = Float(s - Double(k)), a = p[k - 1], b = p[k], c = p[k + 1], e = p[k + 2]
-                            y = Double(b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a))))
-                        }
-                        for (j, c) in stages.enumerated() {
-                            let t = c.1 * y + z[j * 2]
-                            z[j * 2] = c.0 * y - c.0 * t + z[j * 2 + 1]; z[j * 2 + 1] = y - c.1 * t
-                            y = t
-                        }
-                        o[i] += Float(y * g)
-                    }
-                } }
-            }
-            voice(l, &wetL, 0); voice(inR, &wetR, 0.25 * width / 100)
+            // 声ごとに違う、約10msの細かい響きへ散らしてから揺らす。重ねても特定の高さが消えにくい
+            let one = Scatter.make(&rng), other = Scatter.make(&rng)
+            let near = Scatter.run(l, one), far = Scatter.run(inR, zip(one, other).map { $0 * alike + $1 * apart })
+            let step = 2 * Double.pi * hz / sampleRate, astep = 2 * Double.pi * levelRate / sampleRate
+            let phase = 2 * Double.pi * Double(v) / Double(V), late = 2 * Double.pi * rng.next()
+            near.withUnsafeBufferPointer { p in far.withUnsafeBufferPointer { q in
+                var d = 0.0, g: Float = 0
+                @inline(__always) func at(_ p: UnsafeBufferPointer<Float>, _ k: Int, _ f: Float) -> Float {
+                    let a = p[k - 1], b = p[k], c = p[k + 1], e = p[k + 2]
+                    return b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - e + f * (3 * (b - c) + e - a)))
+                }
+                for i in 0..<n {
+                    let turn: Double = step * Double(i) + phase
+                    if i & 15 == 0 {
+                        d = base + swing * sin(turn)
+                        g = Float((1 - dip * (0.5 + 0.5 * sin(astep * Double(i) + late))) / even)
+                    } else { d += swing * step * cos(turn) }
+                    let s = Double(i) - d
+                    guard s >= 1 else { continue }
+                    let k = Int(s), f = Float(s - Double(k))
+                    guard k + 2 < n else { continue }
+                    wetL[i] += at(p, k, f) * g; wetR[i] += at(q, k, f) * g
+                }
+            } }
         }
         for f in [Biquad(.highPass, max(20, lowCut)), Biquad.lowPass(min(20_000, highCut))] { f.run(&wetL); f.run(&wetR) }
         let a = Float(dry / 100), b = Float(wet / 100 / Double(V).squareRoot())
         var outR = inR
         for i in 0..<n {
-            let m = (wetL[i] + wetR[i]) / 2, s = (wetL[i] - wetR[i]) / 2 * w
-            l[i] = l[i] * a + (m + s) * b; outR[i] = inR[i] * a + (m - s) * b
+            l[i] = l[i] * a + wetL[i] * b; outR[i] = inR[i] * a + wetR[i] * b
         }
         r = outR
     }
@@ -114,7 +166,7 @@ extension Reverb {
     /// 響きが消えるまで、音の終わりを延ばす
     func apply(_ l: inout [Float], _ r: inout [Float]?) {
         guard on, !l.isEmpty, l.contains(where: { $0 != 0 }) || (r?.contains { $0 != 0 } ?? false) else { return }
-        let T = max(0.1, min(10, decay)), pre = Int(max(0, min(500, preDelay)) / 1000 * sampleRate)
+        let T = max(0.1, min(10, decay)) * (kind == .karma ? 1.03 : 1), pre = Int(max(0, min(500, preDelay)) / 1000 * sampleRate)
         let extra = Int(T * sampleRate) + pre * (feedback > 0 ? 4 : 1) + 4800
         l += [Float](repeating: 0, count: extra)
         var right = r ?? Array(l.prefix(l.count - extra)); right += [Float](repeating: 0, count: extra)
@@ -132,12 +184,22 @@ extension Reverb {
             x = y
         }
         delay(&a); delay(&b)
+        let karma = kind == .karma
+        if karma { for i in 0..<n { let m = (a[i] + b[i]) / 2; a[i] = m; b[i] = m } }       // 本物は、左右を混ぜてから響かせる
 
         var outL = [Float](repeating: 0, count: n), outR = outL
         // 初期反射
         var rng = Rand(s: UInt64(kind.rawValue) + 11)
         let e = early / 100 * shape.early * 0.5
-        if e > 0 {
+        if karma {
+            let g0 = Float(early / 100)
+            for (d, g) in Reverb.karmaL where d < n { for i in d..<n { outL[i] += a[i - d] * g * g0 } }
+            for (d, g) in Reverb.karmaR where d < n { for i in d..<n { outR[i] += a[i - d] * g * g0 } }
+            // 後の響きは、初期反射が混み合ってくるころから
+            let wait = min(n, Reverb.karmaWait)
+            for i in stride(from: n - 1, through: wait, by: -1) { a[i] = a[i - wait] * Reverb.karmaLate; b[i] = a[i] }
+            for i in 0..<wait { a[i] = 0; b[i] = 0 }
+        } else if e > 0 {
             for k in 0..<12 {
                 let base = (0.004 + 0.075 * pow(Double(k + 1) / 12, 1.3)) * shape.size
                 for side in 0..<2 {
@@ -151,7 +213,7 @@ extension Reverb {
         // 後の響き：8本の遅延を混ぜながら回す
         let lens = [1187, 1361, 1523, 1697, 1877, 2053, 2237, 2437].map { max(64, Int(Double($0) * (0.45 + 0.75 * shape.size))) }
         let gain = lens.map { Float(pow(10, -3 * Double($0) / (T * sampleRate))) }
-        let damp = Float(max(0, min(0.85, damping / 100 * 0.75)))
+        let damp = Float(max(0, min(0.85, damping / 100 * (karma ? 0.018 : 0.75))))
         let spread = Float(max(0, min(0.78, diffusion / 100 * 0.78)))
         let smear = [142, 107, 379, 277].map { Int(Double($0) * 1.6) }
         let swing = 9.0
@@ -189,7 +251,7 @@ extension Reverb {
                 line[k].at = line[k].at + 1 == line[k].buf.count ? 0 : line[k].at + 1
             }
         }
-        let w = Float(max(0, min(1, width / 100))), wetG = Float(wet / 100), dryG = Float(dry / 100)
+        let w = Float(max(0, min(1, width / 100))), wetG = Float(wet / 100) * (karma ? 1.27 : 1), dryG = Float(dry / 100)
         for i in 0..<n {
             let m = (outL[i] + outR[i]) / 2, s = (outL[i] - outR[i]) / 2 * w
             l[i] = l[i] * dryG + (m + s) * wetG; right[i] = right[i] * dryG + (m - s) * wetG
