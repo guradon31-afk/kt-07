@@ -58,7 +58,7 @@ enum ChannelMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 enum PitchMethod: String, Codable, CaseIterable, Identifiable {
-    case voice, speech, music, light, band, fine, touch, window, tape
+    case voice, speech, music, light, band, fine, touch, window, sift, tape
     var id: String { rawValue }
     var label: String {
         switch self {
@@ -70,6 +70,7 @@ enum PitchMethod: String, Codable, CaseIterable, Identifiable {
         case .fine: return "Rubber Band（高音質）"
         case .touch: return "SoundTouch"
         case .window: return "単純窓（機械っぽい音）"
+        case .sift: return "細切れ重ね（揺れのある音）"
         case .tape: return "速さで変える（テープ式）"
         }
     }
@@ -83,6 +84,7 @@ enum PitchMethod: String, Codable, CaseIterable, Identifiable {
         case .fine: return "本物のRubber Band（R3）です。声や和音がきれいですが、計算に時間がかかります"
         case .touch: return "本物のSoundTouchです。軽くて、話し声に向きます。和音や大きな伸縮では揺れやすくなります"
         case .window: return "窓を短くするほどロボットのような音になります"
+        case .sift: return "短い粒を半分ずつ重ねます。声が二重になったような揺れが出ます。粒を長くするとゆったり、短くすると濁ります"
         case .tape: return "音程を上げると短く、下げると長くなります"
         }
     }
@@ -148,7 +150,8 @@ struct Take: Codable, Hashable, Identifiable {
     var formant = 0.0
     var keepFormant = false     // 曲・和音で声質を保つ
     var stretch = StretchMode.auto
-    var window = 50.0, windowFade = 15.0    // ミリ秒
+    var window = 50.0, windowFade = 25.0    // ミリ秒
+    var grain: Double?, scatter: Double?    // 細切れ重ね：粒のつなぎ（ミリ秒、nilは48）とばらつき（%）
     var volume = 0.0, pan = 0.0
     var channels = ChannelMode.normal
     var invert = false, reverse = false
@@ -386,17 +389,40 @@ func itemTracks(from t: Track, _ o: NoteSplit, in p: Project? = nil) -> [Track] 
 
 /// 4点補間で読み直す。speed倍の速さになる
 func resample(_ x: [Float], _ speed: Double, _ n: Int) -> [Float] {
-    var out = [Float](repeating: 0, count: n)
+    var out = [Float](repeating: 0, count: max(0, n))
+    guard !x.isEmpty, n > 0 else { return out }
+    // 速くするときは、折り返して濁る高い音を先に除く
+    let cut = min(1, 1 / speed), half = Sinc.half / cut, step = cut * Double(Sinc.fine)
     x.withUnsafeBufferPointer { p in
-        func at(_ i: Int) -> Float { i >= 0 && i < p.count ? p[i] : 0 }
-        for i in 0..<n {
-            let s = Double(i) * speed, k = Int(s)
-            if k > p.count { break }
-            let f = Float(s - Double(k)), a = at(k - 1), b = at(k), c = at(k + 1), d = at(k + 2)
-            out[i] = b + 0.5 * f * (c - a + f * (2 * a - 5 * b + 4 * c - d + f * (3 * (b - c) + d - a)))
+        Sinc.table.withUnsafeBufferPointer { h in
+            for i in 0..<n {
+                let s = Double(i) * speed, k = Int(s), f = s - Double(k)
+                if k > p.count + Int(half) { break }
+                if f < 1e-9, cut == 1 { out[i] = k < p.count ? p[k] : 0; continue }
+                let a = max(0, Int((s - half).rounded(.up))), b = min(p.count - 1, Int((s + half).rounded(.down)))
+                guard a <= b else { continue }
+                var v: Float = 0
+                for j in a...b {
+                    let u = abs(s - Double(j)) * step, q = Int(u), g = Float(u - Double(q))
+                    v += p[j] * (h[q] * (1 - g) + h[q + 1] * g)
+                }
+                out[i] = v * Float(cut)
+            }
         }
     }
     return out
+}
+/// 帯域を保つ補間の形（窓をかけたsinc）
+private enum Sinc {
+    static let half = 24.0, fine = 512
+    static let table: [Float] = {
+        let n = Int(half) * fine
+        return (0..<(n + 2)).map { i in
+            let u = Double(i) / Double(fine), w = min(1, u / half)
+            let win = 0.35875 + 0.48829 * cos(.pi * w) + 0.14128 * cos(2 * .pi * w) + 0.01168 * cos(3 * .pi * w)
+            return Float((i == 0 ? 1 : sin(.pi * u) / (.pi * u)) * win)
+        }
+    }()
 }
 
 /// 音程を保って長さを変える（WSOLA）。左右で同じ切れ目を使う
@@ -537,7 +563,7 @@ func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout It
                 else { ks_band(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio), Float(pow(2, t.formant / 12)), t.keepFormant ? 1 : 0, t.method == .fine ? 1 : 0) }
                 l = a; r = b
             }
-        } else if t.method != .light, t.method != .window, ratio != 1 || rate != 1 || t.formant != 0 {
+        } else if t.method != .light, t.method != .window, t.method != .sift, ratio != 1 || rate != 1 || t.formant != 0 {
             let used = min(l.count, max(1, Int((Double(n) * rate).rounded())))
             var a = [Float](repeating: 0, count: n), b = a
             ks_stretch(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio), Float(pow(2, t.formant / 12)), t.keepFormant || t.method.solo ? 1 : 0, 0)
@@ -545,11 +571,13 @@ func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout It
         } else if ratio != 1 || rate != 1 {
             let len = Int(Double(n) * ratio) + 4
             if t.method == .window {
-                // 音程を変えたあとの長さで窓を数える
-                let w = Int(t.window / 1000 * sampleRate * ratio), f = Int(t.windowFade / 1000 * sampleRate * ratio)
-                l = chop(l, speed: rate / ratio, window: w, fade: f, len); r = chop(r, speed: rate / ratio, window: w, fade: f, len)
+                let w = Int(t.window / 1000 * sampleRate), f = Int(t.windowFade / 1000 * sampleRate)
+                l = windowed(l, ratio: ratio, rate: rate, window: w, fade: f, n); r = windowed(r, ratio: ratio, rate: rate, window: w, fade: f, n)
+            } else if t.method == .sift {
+                let f = Int((t.grain ?? 48) / 1000 * sampleRate), v = t.scatter ?? 0
+l = sifted(l, ratio: ratio, rate: rate, fade: f, scatter: v, n); r = sifted(r, ratio: ratio, rate: rate, fade: f, scatter: v, n)
             } else { (l, r) = stretch(l, r, speed: rate / ratio, len) }
-            if ratio != 1 { l = resample(l, ratio, n); r = resample(r, ratio, n) }
+            if ratio != 1, t.method != .window, t.method != .sift { l = resample(l, ratio, n); r = resample(r, ratio, n) }
         }
         l = Array(l.prefix(n)); r = Array(r.prefix(n))
     }

@@ -104,10 +104,11 @@ final class Voice {
         var out = [Float](repeating: 0, count: max(0, n)), w = out
         guard !marks.isEmpty else { return out }
         let end = Double(x.count)
-        var t = 0.0, m = 0, last = -240.0, seed: UInt32 = 1
+        var t = 0.0, m = 0, last = -240.0, seed: UInt32 = 1, path: [(at: Double, src: Double)] = []
         while t < Double(n) {
             let src = source(t)
             if src > end { break }
+            path.append((t, src))
             while m + 1 < marks.count, abs(marks[m + 1].pos - src) <= abs(marks[m].pos - src) { m += 1 }
             let g = marks[m]
             // 無声音は目印にそろえず読み、伸ばすときは少しずらして「ジー」という音を防ぐ
@@ -136,7 +137,36 @@ final class Voice {
             t += max(16, step)
         }
         for i in 0..<n where w[i] > 1 { out[i] /= w[i] }
+        level(&out, x, path)
         return out
+    }
+
+    /// 音程を変えると周期の重なり方が変わって音量がずれるので、元の音の大きさに合わせ直す
+    private func level(_ y: inout [Float], _ x: [Float], _ path: [(at: Double, src: Double)]) {
+        guard path.count > 1 else { return }
+        func power(_ a: [Float]) -> [Double] {                        // 先頭からの合計。どの区間もすぐ求まる
+            var s = [0.0]; s.reserveCapacity(a.count + 1)
+            for v in a { s.append(s[s.count - 1] + Double(v) * Double(v)) }
+            return s
+        }
+        let px = power(x), py = power(y), half = 960.0, hop = 240
+        func mean(_ p: [Double], _ c: Double) -> Double {
+            let a = max(0, min(p.count - 1, Int(c - half))), b = max(a, min(p.count - 1, Int(c + half)))
+            return b > a ? (p[b] - p[a]) / Double(b - a) : 0
+        }
+        let count = y.count / hop + 2
+        var g = [Double](repeating: 1, count: count), k = 0
+        for i in 0..<count {
+            let t = Double(i * hop)
+            while k + 1 < path.count, path[k + 1].at <= t { k += 1 }
+            let a = path[k], b = path[min(k + 1, path.count - 1)], f = b.at > a.at ? min(1, max(0, (t - a.at) / (b.at - a.at))) : 0
+            let want = mean(px, a.src + (b.src - a.src) * f), have = mean(py, t)
+            if want > 1e-9, have > 1e-9 { g[i] = min(2.5, max(0.5, (want / have).squareRoot())) }
+        }
+        // 急に動かないよう、前後25msでならす
+        let raw = g
+        for i in 0..<count { let a = max(0, i - 2), b = min(count - 1, i + 2); g[i] = raw[a...b].reduce(0, +) / Double(b - a + 1) }
+        for i in y.indices { let j = i / hop, f = Double(i % hop) / Double(hop); y[i] *= Float(g[j] + (g[j + 1] - g[j]) * f) }
     }
 
     /// 再生速度で音程を変える

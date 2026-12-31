@@ -301,8 +301,9 @@ final class ItemTests: XCTestCase {
             XCTAssertEqual(peak(up, off), peak(hit, off), accuracy: 0.3)        // 余韻には触らない
             XCTAssertGreaterThan(peak(ring, off) - peak(hit, off), 5); XCTAssertLessThan(peak(dry, off) - peak(hit, off), -5)
         }
-        for f in [55.0, 220] {      // 伸びている音は変えない
-            let x = tone(1) { _ in f }, y = apply(x, 100, 100)
+        // 伸びている音は変えない（倍音の多い低音では、本物と同じく1周期ごとに反応する）
+        for x in [(0..<48000).map { Float(sin(2 * .pi * 55 * Double($0) / sampleRate) * 0.3) }, tone(1) { _ in 220 }] {
+            let y = apply(x, 100, 100)
             for i in stride(from: 12000, to: 47000, by: 331) { XCTAssertEqual(y[i], x[i], accuracy: 0.02) }
         }
         XCTAssertEqual(apply([Float](repeating: 0, count: 100), 100, 100), [Float](repeating: 0, count: 100))
