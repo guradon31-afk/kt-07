@@ -20,4 +20,4 @@ jobs:
           cd .. && zip -r f.zip f && ls -la f
           S=$(xcrun --sdk macosx --show-sdk-path)
           swiftc -swift-version 5 -O -target $(uname -m)-apple-ios18.0-macabi -sdk $S -Fsystem $S/System/iOSSupport/System/Library/Frameworks -I $S/System/iOSSupport/usr/lib/swift -L $S/System/iOSSupport/usr/lib/swift \
-            Core/Caption.swift Core/Zip.swift Core/Away.swift App/Fonts.swift App/Lettering.swift T/main.swift -o t 2>&1 | grep -E "error|warning: var" ; ./t $PWD/f.zip
+            Core/Caption.swift Core/Zip.swift Core/Away.swift App/Fonts.swift App/Lettering.swift T/main.swift -o look.out 2>&1 | grep -E "error|warning: var" ; ./look.out $PWD/f.zip
