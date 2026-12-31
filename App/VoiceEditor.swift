@@ -42,6 +42,12 @@ struct VoiceEditor: View {
     @State private var lastAt: (Int, Float)?
     @State private var seconds = 3.0
     @State private var asking = false
+    @State private var tidy: Tidy?                       // 音程をまとめて整えている途中
+    @State private var tidyFrom: VoiceEdit?
+    @State private var power = 5.0
+    @State private var tonic = 0
+    @State private var mode = 0
+    @State private var seed: UInt64 = 1
     @State private var error: String?
 
     init(editor: Editor, url: URL, clip: Binding<Clip>, guides: [Guide] = []) {
@@ -60,7 +66,7 @@ struct VoiceEditor: View {
             VStack(spacing: 8) {
                 Picker("画面", selection: $page) {
                     Text("時間").tag(Page.time); Text("音程").tag(Page.pitch); Text("音量").tag(Page.gain); Text("声質").tag(Page.formant)
-                }.pickerStyle(.segmented)
+                }.pickerStyle(.segmented).disabled(tidy != nil)
                     .onChange(of: page) { _, p in if p != .pitch, tool == .pick { tool = .line } }
                 if page != .time {
                     HStack {
@@ -83,17 +89,17 @@ struct VoiceEditor: View {
                         if source == nil { ProgressView() }
                     }
                     .background(Color(white: 0.08)).contentShape(Rectangle())
-                    .gesture(drag(g.size)).simultaneousGesture(zoom(g.size))
+                    .gesture(drag(g.size), including: tidy == nil ? .all : .none).simultaneousGesture(zoom(g.size), including: tidy == nil ? .all : .none)
                 }
                 Text(hint).font(.caption2).foregroundStyle(.secondary).lineLimit(2, reservesSpace: true)
-                actions
+                if tidy != nil { tidyPanel } else { actions }
                 HStack(spacing: 24) {
                     Button("先頭へ", systemImage: "backward.end.fill") { stop(); cursor = 0 }
                     Button("再生", systemImage: playedAt == nil ? "play.fill" : "stop.fill") { playedAt == nil ? play() : stop() }.font(.title2)
                     Button("元の音") { playOriginal() }.labelStyle(.titleOnly).font(.callout)
                     Spacer()
-                    Button("取り消す", systemImage: "arrow.uturn.backward") { undo() }.disabled(past.isEmpty)
-                    Button("やり直す", systemImage: "arrow.uturn.forward") { redo() }.disabled(future.isEmpty)
+                    Button("取り消す", systemImage: "arrow.uturn.backward") { undo() }.disabled(past.isEmpty || tidy != nil)
+                    Button("やり直す", systemImage: "arrow.uturn.forward") { redo() }.disabled(future.isEmpty || tidy != nil)
                 }.labelStyle(.iconOnly).padding(.horizontal, 6)
                 if let error { Text(error).font(.caption).foregroundStyle(.red) }
             }
@@ -102,7 +108,7 @@ struct VoiceEditor: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { stop(); dismiss() } }
                 ToolbarItem(placement: .principal) { Text(String(format: "%.2f秒 → %.2f秒", edit.length, edit.outLength)).font(.caption).monospacedDigit() }
-                ToolbarItem(placement: .confirmationAction) { Button("完了") { stop(); clip.edit = edit.isPlain ? nil : edit; dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完了") { endTidy(keep: true); stop(); clip.edit = edit.isPlain ? nil : edit; dismiss() } }
             }
             .task { await load() }
             .task(id: edit) { await rebuild() }
@@ -122,6 +128,7 @@ struct VoiceEditor: View {
     private var hint: String {
         switch page {
         case .time: return "右端をドラッグで伸縮。タップで緑の線を置き「点を追加」。ピンクの点を動かすと、その両側だけが伸び縮みします"
+        case .pitch where tidy != nil: return tidy?.note ?? ""
         case .pitch where tool == .pick || range != nil: return range == nil ? "横になぞって範囲を選びます。線の切れた所も選べます" : "下のボタンは、選んだ範囲だけに効きます。「音程ありにする」で切れた線がつながり、編集できるようになります"
         case .pitch: return "オレンジ＝元の音程、黄色＝変えた音程" + (model.isEmpty ? "" : "、水色＝お手本のMIDI") + "。直線で横になぞると平らになります。2本指で拡大"
         case .gain: return "なぞった高さが音量の増減（dB）になります"
@@ -157,6 +164,9 @@ struct VoiceEditor: View {
                             Button("お手本を1オクターブ下げる") { octave -= 1; aim() }
                         }
                     }
+                    Menu("音程を整える", systemImage: "wand.and.rays") {
+                        ForEach(Tidy.allCases) { t in Button(t.label) { begin(t) } }
+                    }.disabled(track.f0.isEmpty)
                     Button("平らにする") { flatten() }
                     Button("揺れを半分") { change { $0.reduceWobble(f0, keep: 0.5) } }
                     Menu("ハモリ") {
@@ -176,8 +186,47 @@ struct VoiceEditor: View {
         }
     }
 
+    /// 強さや音階を動かすと、その場で線と音が変わる
+    private var tidyPanel: some View {
+        VStack(spacing: 6) {
+            HStack {
+                Text(tidy?.label ?? "").font(.callout.bold())
+                Spacer()
+                if tidy == .croak, power > 1.5 { Button("揺り戻しを変える", systemImage: "dice") { seed &+= 1; applyTidy() }.labelStyle(.iconOnly) }
+                Button("やめる") { endTidy(keep: false) }
+                Button("決定") { endTidy(keep: true) }.buttonStyle(.borderedProminent)
+            }.buttonStyle(.bordered).controlSize(.small)
+            if let t = tidy, t.top > 0 {
+                HStack {
+                    Text("強さ \(Int(power))").font(.caption).monospacedDigit().frame(width: 56, alignment: .leading)
+                    Slider(value: $power, in: 1...Double(t.top), step: 1).onChange(of: power) { _, _ in applyTidy() }
+                }
+            }
+            if tidy?.scaled == true {
+                HStack {
+                    Picker("主音", selection: $tonic) { ForEach(0..<12, id: \.self) { Text(String(noteName($0 + 60).filter { !$0.isNumber && $0 != "-" })).tag($0) } }.disabled(mode == 0)
+                    Picker("音階", selection: $mode) { ForEach(Kero.shapes.indices, id: \.self) { Text(Kero.shapes[$0].0).tag($0) } }
+                    Spacer()
+                }.pickerStyle(.menu).controlSize(.small)
+                    .onChange(of: tonic) { _, _ in applyTidy() }.onChange(of: mode) { _, _ in applyTidy() }
+            }
+        }
+    }
+
     // MARK: 編集
 
+    private func begin(_ t: Tidy) { tidyFrom = edit; power = Double(t.usual); tidy = t; applyTidy() }
+    private func applyTidy() {
+        guard let t = tidy, let from = tidyFrom else { return }
+        let shape = Kero.shapes[mode].1, scale = (0..<12).map { (i: Int) -> Bool in shape.contains((i - tonic + 12) % 12) }
+        var e = from
+        e.tidy(t, from.heard(track).f0, strength: Int(power), scale: scale, seed: seed, in: range)
+        edit = e
+    }
+    private func endTidy(keep: Bool) {
+        if let from = tidyFrom { if !keep { edit = from } else if edit != from { remember(from) } }
+        tidy = nil; tidyFrom = nil
+    }
     private func change(_ f: (inout VoiceEdit) -> Void) {
         var e = edit; f(&e)
         // 範囲を選んでいるときは、その外の音程を変えない
