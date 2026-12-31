@@ -41,25 +41,24 @@ final class Bands {
 
 /// 再生中にも使うので、処理中にメモリを確保しない
 final class OTTUnit {
-    // 低・中・高。元になったプリセットとして公開されている値
-    private static let above = [-33.8, -30.3, -35.5], below = [-40.8, -41.8, -40.8]
-    private static let press = [1 / 66.7, 1 / 66.7, 0.0], lift = 1 / 4.17
-    private static let attack = [47.8, 22.4, 13.5], release = [282.0, 282, 132]
-    private static let drive = 5.2, makeup = [10.3, 5.7, 10.3], most = 36.0, every = 16
-    private let bands = Bands(88.3, 2500)
-    // 0:有効 1:混ぜ具合 2:入力 3:出力 4-6:帯域音量(dB) 7:持ち上げ 8:つぶし 9-11:反応 12-14:戻り
-    private let set_ = UnsafeMutablePointer<Double>.allocate(capacity: 15)
+    // 低・中・高。本物に測定用の音を通し、出てきた音に合わせて決めた値
+    private static let above = [-37.93, -35.12, -40.80], below = [-44.91, -46.06, -46.57], lift = [0.746, 0.711, 0.734]
+    private static let attack = [4.38, 9.49, 9.45], release = [32.4, 30.7, 14.2]
+    private static let makeup = [13.7, 9.3, 13.71], half = [2.21, 1.30, 2.25], bend = (down: 1.69, up: 0.48), most = 36.0, every = 8
+    private let bands = Bands(90.5, 2484)
+    // 0:有効 1:混ぜ具合 2:入力 3:出力 4-6:帯域音量(dB) 7:持ち上げ 8:つぶし 9-11:反応 12-14:戻り 15-17:持ち上げの基準(dB)
+    private let set_ = UnsafeMutablePointer<Double>.allocate(capacity: 18)
     private let env = UnsafeMutablePointer<Double>.allocate(capacity: 3)
     private let gain = UnsafeMutablePointer<Double>.allocate(capacity: 3)
     private let step = UnsafeMutablePointer<Double>.allocate(capacity: 3)
     private var tick = 0
 
-    init(_ o: OTT = OTT()) { set_.initialize(repeating: 0, count: 15); set(o); reset() }
+    init(_ o: OTT = OTT()) { set_.initialize(repeating: 0, count: 18); set(o); reset() }
     deinit { set_.deallocate(); env.deallocate(); gain.deallocate(); step.deallocate() }
     func set(_ o: OTT) {
-        set_[1] = max(0, min(1, o.depth / 100)); set_[2] = pow(10, (o.input + Self.drive) / 20); set_[3] = pow(10, o.output / 20)
+        set_[1] = max(0, min(1, o.depth / 100)); set_[2] = pow(10, o.input / 20); set_[3] = pow(10, o.output / 20)
         for (k, v) in [o.low, o.mid, o.high].enumerated() {
-            set_[4 + k] = v + Self.makeup[k]
+            set_[4 + k] = v; set_[15 + k] = Self.makeup[k]
             let t = max(0.02, o.time / 100) / 1000 * sampleRate
             set_[9 + k] = exp(-1 / (Self.attack[k] * t)); set_[12 + k] = exp(-1 / (Self.release[k] * t))
         }
@@ -69,8 +68,8 @@ final class OTTUnit {
     func reset() {
         bands.reset(); env.update(repeating: 0, count: 3); gain.update(repeating: 1, count: 3); step.update(repeating: 0, count: 3); tick = 0
     }
-    /// 折れ目を6dB幅でなめらかにした、しきい値を超えた量
-    @inline(__always) private func over(_ d: Double) -> Double { d <= -3 ? 0 : d >= 3 ? d : (d + 3) * (d + 3) / 12 }
+    /// 折れ目をなめらかにした、しきい値を超えた量
+    @inline(__always) private func over(_ d: Double, _ k: Double) -> Double { d <= -k ? 0 : d >= k ? d : (d + k) * (d + k) / (4 * k) }
 
     func process(_ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ n: Int) {
         guard set_[0] > 0 else { return }
@@ -85,20 +84,18 @@ final class OTTUnit {
             if tick == 0 {
                 for k in 0..<3 {
                     let level = 10 * log10(env[k] + 1e-12)
-                    let cut = over(level - Self.above[k]) * min(1, (1 - Self.press[k]) * set_[8])
-                    var rise = min(Self.most, over(Self.below[k] - level) * min(1, (1 - Self.lift) * set_[7]))
+                    let cut = over(level - Self.above[k], Self.bend.down) * min(1, set_[8])
+                    let rise = min(Self.most, over(Self.below[k] - level, Self.bend.up) * min(1.3, Self.lift[k] * set_[7]))
                     // ほぼ無音の所は、ノイズだけを持ち上げないように戻す
-                    let quiet = min(1, max(0, (level + 90) / 15))
-                    rise *= quiet
-                    step[k] = (pow(10, (rise - cut + set_[4 + k] * quiet) / 20) * drive - gain[k]) / Double(Self.every)
+                    let quiet = min(1, max(0, (level + 110) / 12))
+                    // 混ぜ具合は、音を混ぜるのではなく、音量の変え方（dB）を弱める。途中では少しだけ大きめになる
+                    let turn = (rise - cut + set_[15 + k]) * wet + 4 * wet * (1 - wet) * Self.half[k] + set_[4 + k] * wet
+                    step[k] = (pow(10, turn * quiet / 20) * drive - gain[k]) / Double(Self.every)
                 }
             }
             tick = (tick + 1) % Self.every
             gain[0] += step[0]; gain[1] += step[1]; gain[2] += step[2]
-            // 原音側も同じ帯域分けを通し、混ぜたときに打ち消し合わないようにする
-            let dl = a.0 + a.1 + a.2, dr = b.0 + b.1 + b.2
-            let wl = a.0 * gain[0] + a.1 * gain[1] + a.2 * gain[2], wr = b.0 * gain[0] + b.1 * gain[1] + b.2 * gain[2]
-            l[i] = Float((dl + (wl - dl) * wet) * out); r[i] = Float((dr + (wr - dr) * wet) * out)
+            l[i] = Float((a.0 * gain[0] + a.1 * gain[1] + a.2 * gain[2]) * out); r[i] = Float((b.0 * gain[0] + b.1 * gain[1] + b.2 * gain[2]) * out)
         }
     }
 }

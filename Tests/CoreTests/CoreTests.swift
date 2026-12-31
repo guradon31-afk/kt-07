@@ -41,7 +41,7 @@ final class ShockTests: XCTestCase {
             let one = run(song, Shock(kind: k, amount: 100)), two = run(song, Shock(kind: k, amount: 100, stack: 2)), half = run(song, Shock(kind: k, amount: 50))
             let up = [half, one, two].map { db($0[...]) - db(song[...]) }
             print("SHOCK", k, "50%", up[0], "100%", up[1], "x2", up[2])
-            XCTAssertGreaterThan(up[1], 6); XCTAssertGreaterThan(up[1], up[0]); XCTAssertGreaterThan(up[0], 2); XCTAssertGreaterThan(up[2], up[1])
+            XCTAssertGreaterThan(up[1], 5); XCTAssertGreaterThan(up[1], up[0]); XCTAssertGreaterThan(up[0], 2); XCTAssertGreaterThan(up[2], up[1])
             for y in [one, two] { XCTAssertLessThanOrEqual(y.map { abs($0) }.max()!, 0.99) }
             XCTAssertEqual(run(song, Shock(kind: k, amount: 100), block: 77), one)    // 区切り方で音が変わらない
             XCTAssertEqual(run([Float](repeating: 0, count: 5000), Shock(kind: k, amount: 100)).map { abs($0) }.max()!, 0)
@@ -50,7 +50,11 @@ final class ShockTests: XCTestCase {
     func testCharacter() {
         let a = Shock(kind: .a, amount: 100), b = Shock(kind: .b, amount: 100), c = Shock(kind: .c, amount: 100)
         XCTAssertGreaterThan(gain(70, a), gain(800, a) + 3); XCTAssertGreaterThan(gain(9000, a), gain(800, a) + 3)     // Aはドンシャリ
-        XCTAssertGreaterThan(gain(800, b), gain(70, b) + 3); XCTAssertGreaterThan(gain(800, c), gain(70, c) + 3)       // B・Cは真ん中
+        XCTAssertGreaterThan(gain(800, b), gain(70, b) + 2); XCTAssertGreaterThan(gain(800, c), gain(70, c) + 1.5)       // B・Cは真ん中
+        // 本物の出力との差（45・470・8000Hz、-60dBと-12dB）
+        for (k, f, soft, loud) in [(Shock.Kind.a, 45.0, 15.5, 11.9), (.a, 470, 6.1, 6.0), (.a, 8000, 16.3, 10.5), (.b, 45, 4.9, 4.3), (.b, 470, 7.5, 7.4), (.b, 8000, 7.7, 7.5), (.c, 45, 8.7, 7.6), (.c, 470, 10.7, 9.9), (.c, 8000, 10.3, 9.1), (.d, 470, 10.7, 10.7)] {
+            XCTAssertEqual(gain(f, Shock(kind: k, amount: 100), 0.001), soft, accuracy: 0.6, "\(k) \(f)"); XCTAssertEqual(gain(f, Shock(kind: k, amount: 100), 0.2512), loud, accuracy: 0.9, "\(k) \(f)")
+        }
         // 混ぜたとき、帯域の境目で音が打ち消されない
         for f in [120.0, 190, 300, 2000, 3200, 5000] {
             let x = sine(f, 0.0005), y = run(x, Shock(kind: .d, amount: 1))

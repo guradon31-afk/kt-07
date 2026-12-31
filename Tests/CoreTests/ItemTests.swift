@@ -282,7 +282,7 @@ final class ItemTests: XCTestCase {
             let on = s..<(s + 400), off = (s + 12000)..<(s + 15000)
             let a = peak(up, on) - peak(hit, on), b = peak(some, on) - peak(hit, on)
             print("ATTACK 100%", a, "30%", b)
-            XCTAssertGreaterThan(a, 8); XCTAssertGreaterThan(b, 2); XCTAssertLessThan(b, a / 2)
+            XCTAssertGreaterThan(a, 8); XCTAssertEqual(a, 15.4, accuracy: 0.6); XCTAssertEqual(b, 7.9, accuracy: 0.6)      // 本物は最大で5.9倍
             XCTAssertLessThan(peak(down, on) - peak(hit, on), -5)
             XCTAssertEqual(peak(up, off), peak(hit, off), accuracy: 0.3)        // 余韻には触らない
             XCTAssertGreaterThan(peak(ring, off) - peak(hit, off), 5); XCTAssertLessThan(peak(dry, off) - peak(hit, off), -5)

@@ -389,7 +389,7 @@ struct EffectsSheet: View {
                 }
             }
             Knob(title: "余韻（%）", value: $fx.sustain, range: -100...100, format: "%+.0f")
-        } header: { Text("アタック") } footer: { Text("右へ回すほど、音の出だしだけが強くなります。マイナスにすると柔らかくなります") }
+        } header: { Text("アタック") } footer: { Text("右へ回すほど、音の出だしだけが強くなります（Attack Knob型。100%が最大で、出だしの音量は最大5.9倍）。マイナスにすると柔らかくなります") }
     }
     private var comp: some View {
         Section("コンプレッサー") {

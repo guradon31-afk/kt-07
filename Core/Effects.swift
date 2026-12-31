@@ -47,8 +47,47 @@ extension Effects {
         else { var copy = l; l.withUnsafeMutableBufferPointer { a in copy.withUnsafeMutableBufferPointer { b in c.process(a.baseAddress!, b.baseAddress!, n) } } }
     }
 
+    /// 出だしを見つけた瞬間に、決まった形の山をかける。最大で約5.9倍になり、50msで元に戻る。
+    /// 本物のAttack Knobに測定用の音を通し、出てきた音に合わせて決めた値
+    private func knock(_ l: inout [Float], _ r: inout [Float]?) {
+        func k(_ ms: Double) -> Double { exp(-1 / (ms / 1000 * sampleRate)) }
+        let fa = k(0.638), fr = k(4.751), sa = k(6.695), sr = k(3.75), rate = sampleRate / 48000
+        let hp = exp(-2 * Double.pi * 384.9 / sampleRate), lp = exp(-2 * Double.pi * 8899 / sampleRate), g = (1 + hp) / 2
+        let wait = Int(288 * rate), rest = Int(1920 * rate), block = Int(480 * rate), long = 2400 * rate, much = 4.907 * attack / 100
+        // 左右それぞれの、低い音を除くための記憶
+        var x1 = (0.0, 0.0), y1 = (0.0, 0.0), x2 = (0.0, 0.0), y2 = (0.0, 0.0), p = (0.0, 0.0)
+        var fast = 0.0, slow = 0.0, last = -1_000_000, seen = -1_000_000, chain = 0, old = 0.0, before = 0.0, now = 0.0, lift = 0.0
+        for i in l.indices {
+            let a = Double(l[i]), b = r.map { Double($0[i]) } ?? a
+            var u = g * (a - x1.0) + hp * y1.0, v = g * (b - x1.1) + hp * y1.1
+            x1 = (a, b); y1 = (u, v)
+            let u2 = g * (u - x2.0) + hp * y2.0, v2 = g * (v - x2.1) + hp * y2.1
+            x2 = (u, v); y2 = (u2, v2); u = u2; v = v2
+            p = (u + (p.0 - u) * lp, v + (p.1 - v) * lp)
+            let x = Swift.max(abs(p.0), abs(p.1)) + 1e-15
+            fast = x + (fast - x) * (x > fast ? fa : fr); slow = fast + (slow - fast) * (fast > slow ? sa : sr)
+            if i - last >= wait, fast > slow * 2.159 {
+                // 低い持続音は、1周期ごとの山が出だしに見える。同じくらいの山が続くときは反応しない
+                if i - seen > rest { chain = 0 }
+                seen = i
+                if chain < 8 || fast > old * 1.4 { last = i; chain = fast > old * 1.4 ? 1 : chain + 1 }
+            }
+            // 10ms以上前の山の高さ
+            now = Swift.max(now, fast)
+            if i % block == 0 { old = Swift.max(old * 0.9, before); before = now; now = 0 }
+            let t = Double(i - last) / long, want = t < 1 ? much * pow(1 - t, 6) : 0
+            lift = want > lift ? want + (lift - want) * 0.45 : want
+            let m = Float(1 + lift)
+            l[i] *= m; if r != nil { r![i] *= m }
+        }
+    }
+
     /// 出だしと余韻だけの音量を変える。音の大小ではなく立ち上がりの速さに反応する
     private func shapeTransients(_ l: inout [Float], _ r: inout [Float]?) {
+        // 余韻は元の音の大きさを見て決めるので、出だしの強調は最後にかける
+        defer { if attack > 0 { knock(&l, &r) } }
+        guard attack < 0 || sustain != 0 else { return }
+        let soft = min(0, attack)
         func k(_ ms: Double) -> Double { exp(-1 / (ms / 1000 * sampleRate)) }
         let up = k(0.3), drop = k(35), slowUp = k(28), tail = k(450), glide = k(0.4)
         let holdFor = Int(0.025 * sampleRate), floor = 1e-3
@@ -63,7 +102,7 @@ extension Effects {
             long = Swift.max(fast, long * tail)
             let f = 20 * log10(fast + floor)
             let rise = min(18, f - 20 * log10(slow + floor)), fall = min(15, 20 * log10(long + floor) - f)
-            let want = rise * attack / 100 + fall * sustain / 100
+            let want = rise * soft / 100 + fall * sustain / 100
             gain = want + (gain - want) * glide
             let g = Float(pow(10, gain / 20))
             l[i] *= g

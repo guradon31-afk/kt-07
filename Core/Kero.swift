@@ -41,7 +41,7 @@ struct Kero: Codable, Hashable {
             var best: Double?
             for c in classes { let d = Double(c), turns: Double = ((p - d) / 12).rounded(), v: Double = d + 12 * turns; if best.map({ abs(v - p) < abs($0 - p) }) ?? true { best = v } }
             // 2つの音の間で揺れているとき、行ったり来たりしない
-            if let b = best, let l = last, b != l, classes.contains(Self.degree(l)), abs(l - p) < abs(b - p) + 0.2 { return l }
+            if let b = best, let l = last, b != l, classes.contains(Self.degree(l)), abs(l - p) < abs(b - p) + 0.33 { return l }
             return best
         }
         var next = 0, held: [SentNote] = [], shift = 0.0, last: Double?, stuck: Double?, wasOn = false
@@ -54,7 +54,7 @@ struct Kero: Codable, Hashable {
             wasOn = true
             // 細かな揺れを除いた、大まかな音程
             var slow = from[k]
-            if keep > 0 || !usesMidi || chord {
+            if keep > 0 {
                 var s = 0.0, c = 0.0, a = k, b = k
                 while a > 0, k - a < 14, from[a - 1] > 0, abs(from[a - 1] - from[k]) < 1.5 { a -= 1 }
                 while b + 1 < n, b - k < 14, from[b + 1] > 0, abs(from[b + 1] - from[k]) < 1.5 { b += 1 }
@@ -62,12 +62,16 @@ struct Kero: Codable, Hashable {
                 for i in (k - r)...(k + r) { s += from[i]; c += 1 }
                 slow = s / c
             }
+            // 行き先は、ごく短い間の音程で決める。1音ぶん揺れる声は、隣の音へもきちんと動く
+            var spot = 0.0, count = 0.0
+            for i in Swift.max(0, k - 1)...Swift.min(n - 1, k + 1) where from[i] > 0 && abs(from[i] - from[k]) < 1.5 { spot += from[i]; count += 1 }
+            spot /= Swift.max(1, count)
             var want: Double?
             if usesMidi, !held.isEmpty {
-                want = chord ? nearest(held.map { Self.degree($0.pitch) }, slow - tune, last) : held.last!.pitch
+                want = chord ? nearest(held.map { Self.degree($0.pitch) }, spot - tune, last) : held.last!.pitch
                 stuck = want
             } else if hold, usesMidi, let s = stuck { want = s }
-            if want == nil, !allowed.isEmpty { want = nearest(allowed, slow - tune, last) }
+            if want == nil, !allowed.isEmpty { want = nearest(allowed, spot - tune, last) }
             last = want
             var aim = 0.0
             if let w = want {
