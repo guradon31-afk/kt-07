@@ -58,13 +58,14 @@ enum ChannelMode: String, Codable, CaseIterable, Identifiable {
     }
 }
 enum PitchMethod: String, Codable, CaseIterable, Identifiable {
-    case voice, speech, music, light, band, fine, touch, window, sift, tape
+    case voice, speech, peak, music, light, band, fine, touch, window, sift, tape
     var id: String { rawValue }
     var label: String {
         switch self {
         case .voice: return "ソロ：歌・単音"
         case .speech: return "ソロ：話し声"
-        case .music: return "曲・和音（高音質）"
+        case .peak: return "曲・和音（くっきり）"
+        case .music: return "曲・和音（なめらか）"
         case .light: return "曲・和音（軽量）"
         case .band: return "Rubber Band（標準）"
         case .fine: return "Rubber Band（高音質）"
@@ -78,7 +79,8 @@ enum PitchMethod: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .voice: return "声質を保ちます。1人の声や単音の楽器に。和音には向きません（30秒まで）"
         case .speech: return "子音はそのままの速さで残し、母音だけを伸縮します。セリフの伸縮に（30秒まで）"
-        case .music: return "和音や曲、複数の声に。声質を保つかどうかを選べます"
+        case .peak: return "出だしがにじまず、和音も濁りにくい方式です。曲・ドラム・声が混ざった素材や、大きく伸ばすときに。声質を保つかどうかを選べます"
+        case .music: return "和音や曲、複数の声に。出だしは少しやわらかくなります。声質を保つかどうかを選べます"
         case .light: return "アタックがはっきり残ります。ドラムや短い音に"
         case .band: return "本物のRubber Band（R2）です。アタックを残しやすく、曲やリズムに"
         case .fine: return "本物のRubber Band（R3）です。声や和音がきれいですが、計算に時間がかかります"
@@ -566,7 +568,9 @@ func renderTake(_ t: Take, loop: Bool, _ n: Int, _ p: Project, _ cache: inout It
         } else if t.method != .light, t.method != .window, t.method != .sift, ratio != 1 || rate != 1 || t.formant != 0 {
             let used = min(l.count, max(1, Int((Double(n) * rate).rounded())))
             var a = [Float](repeating: 0, count: n), b = a
-            ks_stretch(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio), Float(pow(2, t.formant / 12)), t.keepFormant || t.method.solo ? 1 : 0, 0)
+            let shape = Float(pow(2, t.formant / 12)), keep: Int32 = t.keepFormant || t.method.solo ? 1 : 0
+            if t.method == .peak { ks_peak(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio), shape, keep) }
+            else { ks_stretch(l, r, Int32(used), &a, &b, Int32(n), Float(sampleRate), Float(ratio), shape, keep, 0) }
             l = a; r = b
         } else if ratio != 1 || rate != 1 {
             let len = Int(Double(n) * ratio) + 4

@@ -133,7 +133,7 @@ struct ExtractSheet: View {
                         if !made.isEmpty { Button("2つとも配置画面に並べる") {
                             let at = editor.project.beat(0)
                             editor.edit { p in for m in made {
-                                var k = Take(name: m.name, media: m.id); k.method = .music
+                                var k = Take(name: m.name, media: m.id); k.method = .peak
                                 var t = Track(name: m.name, mode: .items); t.items = [Item(beat: at, length: p.beat(p.seconds(at) + m.duration) - at, takes: [k])]; p.tracks.append(t)
                             } }
                             dismiss()

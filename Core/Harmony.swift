@@ -115,7 +115,7 @@ extension Project {
                 for j in h.items[k].takes.indices {
                     h.items[k].takes[j].id = UUID()
                     h.items[k].takes[j].pitch = Swift.max(-60, min(60, h.items[k].takes[j].pitch + d))
-                    if h.items[k].takes[j].method == .music { h.items[k].takes[j].keepFormant = true }
+                    if [.peak, .music].contains(h.items[k].takes[j].method) { h.items[k].takes[j].keepFormant = true }
                 }
             }
             return h

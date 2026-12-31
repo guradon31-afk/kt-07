@@ -67,7 +67,7 @@ struct ItemSheet: View {
             if i.sung != nil, let clip { i = p.swapped(i, to: clip); return }
             i.take.clip = clip?.id; i.take.media = media?.id
             i.take.name = clip?.name ?? media?.name ?? ""
-            if clip == nil { i.take.method = .music; i.take.flatten = false } else if i.take.method == .music { i.take.method = .voice }
+            if clip == nil { i.take.method = .peak; i.take.flatten = false } else if [.peak, .music].contains(i.take.method) { i.take.method = .voice }
         }
     }
 
@@ -212,7 +212,7 @@ struct ItemSheet: View {
             if i.take.method.solo {
                 Toggle("音程の揺れを平らにする", isOn: bind(\.take.flatten, i))
             }
-            if [.music, .band, .fine].contains(i.take.method) { Toggle("声質を保つ", isOn: bind(\.take.keepFormant, i)) }
+            if [.peak, .music, .band, .fine].contains(i.take.method) { Toggle("声質を保つ", isOn: bind(\.take.keepFormant, i)) }
             if i.take.method == .window || i.take.stretch == .grain {
                 NumberRow(title: "窓の長さ（ms）", value: bind(\.take.window, i), step: 5, range: 3...300, digits: 1)
                 NumberRow(title: "つなぎの長さ（ms）", value: bind(\.take.windowFade, i), step: 1, range: 1...150, digits: 1)
@@ -221,7 +221,7 @@ struct ItemSheet: View {
                 NumberRow(title: "粒のつなぎ（ms）", value: Binding(get: { i.take.grain ?? 48 }, set: { v in editor.editItems(ids) { $0.take.grain = v } }), step: 4, range: 4...500, digits: 1)
                 NumberRow(title: "ばらつき（%）", value: Binding(get: { i.take.scatter ?? 0 }, set: { v in editor.editItems(ids) { $0.take.scatter = v } }), step: 5, range: 0...100, digits: 0)
             }
-            if i.take.method.solo || i.take.method == .music || i.take.method == .fine {
+            if i.take.method.solo || [.peak, .music].contains(i.take.method) || i.take.method == .fine {
                 Knob(title: "声質（フォルマント）", value: bind(\.take.formant, i), range: -12...12)
             }
         } header: { Text("ピッチ") } footer: {

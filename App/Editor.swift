@@ -331,7 +331,7 @@ final class Editor {
     func duplicateTrack(_ id: UUID) { var n: UUID?; edit { n = $0.duplicateTrack(id) }; if let n { selected = n; picked = [] } }
     /// ファイルを、曲の頭から新しい音声トラックに置く
     func placeSong(_ m: Media) -> UUID {
-        var k = Take(name: m.name, media: m.id); k.method = .music
+        var k = Take(name: m.name, media: m.id); k.method = .peak
         let i = Item(beat: 0, length: project.beat(m.duration), takes: [k]); var t = Track(name: m.name, mode: .items); t.items = [i]
         edit { $0.tracks.append(t) }; selected = t.id; picked = [i.id]; return i.id
     }
@@ -472,7 +472,7 @@ final class Editor {
     func place(clip: Clip? = nil, media: Media? = nil) {
         guard let sec = clip.map({ $0.end - $0.start }) ?? media?.duration, sec > 0 else { return }
         var take = Take(name: clip?.name ?? media?.name ?? "", clip: clip?.id, media: media?.id)
-        if clip == nil { take.method = .music }
+        if clip == nil { take.method = .peak }
         let at = project.beat(player.seconds)
         let item = Item(beat: at, length: project.beat(project.seconds(at) + sec) - at, takes: [take])
         edit { p in
