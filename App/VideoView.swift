@@ -649,9 +649,18 @@ struct ObjectSheet: View {
     private var words: some View {
         Section("文字") {
             TextField("文字", text: bind(\.caption.text), axis: .vertical).lineLimit(1...6)
-            Picker("書体", selection: bind(\.caption.face)) { ForEach(Typeface.allCases) { Text($0.label).tag($0) } }
+            let c = (editor.object(id) ?? VisualObject()).caption
+            NavigationLink {
+                FontPicker(now: { (editor.object(id) ?? VisualObject()).caption }) { face, font in editor.editObject(id) { $0.caption.face = face; $0.caption.font = font } }
+            } label: { LabeledContent("書体", value: c.font.map { FontShelf.label($0) } ?? c.face.label) }
+            if let f = c.font {
+                if UIFont(name: f, size: 20) == nil { Text("このフォントは今入っていないので、\(c.face.label)で表示しています").font(.caption).foregroundStyle(.orange) }
+                else { let lack = FontShelf.missing(c.text, in: f); if !lack.isEmpty { Text("このフォントに入っていない文字：\(String(lack.prefix(20)))（別の書体で表示されます）").font(.caption).foregroundStyle(.orange) } }
+            }
+            Picker("そろえ方", selection: bind(\.caption.lineup)) { ForEach(Lineup.allCases) { Image(systemName: $0.icon).tag($0) } }.pickerStyle(.segmented)
             Knob(title: "大きさ", value: bind(\.caption.size), range: 0.02...0.8, format: "%.3f")
             Knob(title: "字の間隔", value: bind(\.caption.spacing), range: -0.2...1, format: "%.2f")
+            Knob(title: "行の間", value: bind(\.caption.leading), range: 0...2, format: "%.2f")
             ColorPicker("文字の色", selection: paint(\.caption.color), supportsOpacity: false)
             ColorPicker("縁の色", selection: paint(\.caption.edge), supportsOpacity: false)
             Knob(title: "縁の太さ", value: bind(\.caption.width), range: 0...0.4, format: "%.2f")

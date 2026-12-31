@@ -1,15 +1,17 @@
 import UIKit
 import ImageIO
+import CoreText
 
 /// 文字・図形・画像を、使う大きさの透明つき画像にする
 enum Drawing {
     /// 見た目が同じものを見分けるための印
     struct Key: Hashable {
         var kind: ObjectKind, media: UUID?, caption: Caption?, figure: Figure?, color: Paint?
-        var w: Int, h: Int
+        var w: Int, h: Int, fonts = 0
         init(_ o: VisualObject, _ l: Layer, _ cw: Double, _ ch: Double) {
             kind = o.kind; media = o.kind == .image ? o.media : nil
             var c = o.caption; c.size = 0; caption = o.kind == .text ? c : nil
+            if o.kind == .text, c.font != nil { fonts = FontShelf.stamp }
             figure = o.kind == .shape ? o.figure : nil; color = o.kind == .shape ? o.color : nil
             // 拡大する動きのときだけ細かく作る。少しずつ変わる大きさでは作り直さない
             let g = max(1, o.video.motion.on ? o.video.motion.scale : 1, o.leave.on ? o.leave.scale : 1, o.keys.map { $0.pose.scale * max(1, $0.pose.wide) }.max() ?? 1) * max(1, o.kind == .shape ? 1 : o.video.zoom)
@@ -26,18 +28,39 @@ enum Drawing {
         case .serif: return UIFont(name: "HiraMinProN-W6", size: size) ?? .systemFont(ofSize: size)
         }
     }
+    static func font(_ c: Caption, _ size: CGFloat) -> UIFont {
+        if let n = c.font, let f = UIFont(name: n, size: size) { return f }
+        return font(c.face, size)
+    }
     private static func text(_ c: Caption, _ size: CGFloat, edge: Bool) -> NSAttributedString {
-        let p = NSMutableParagraphStyle(); p.alignment = .center; p.lineSpacing = size * 0.1
+        let p = NSMutableParagraphStyle(); p.alignment = c.lineup == .left ? .left : c.lineup == .right ? .right : .center; p.lineSpacing = size * max(0, c.leading)
         let col = edge ? c.edge : c.color
-        var a: [NSAttributedString.Key: Any] = [.font: font(c.face, size), .paragraphStyle: p, .kern: size * c.spacing, .foregroundColor: UIColor(red: col.r, green: col.g, blue: col.b, alpha: 1)]
+        var a: [NSAttributedString.Key: Any] = [.font: font(c, size), .paragraphStyle: p, .kern: size * c.spacing, .foregroundColor: UIColor(red: col.r, green: col.g, blue: col.b, alpha: 1)]
         if edge { a[.strokeColor] = a[.foregroundColor]; a[.strokeWidth] = -c.width * 200 }       // 内側は上から塗るので、太さは2倍
         return NSAttributedString(string: c.text.isEmpty ? " " : c.text, attributes: a)
     }
     /// 縁を含めた大きさ（文字の大きさを100としたとき）
     private static func box(_ c: Caption) -> CGSize {
         let r = text(c, 100, edge: false).boundingRect(with: CGSize(width: 100_000, height: 100_000), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
-        let m = c.width * 200 + 8
-        return CGSize(width: ceil(r.width) + m, height: ceil(r.height) + m)
+        let m = margin(c)
+        return CGSize(width: ceil(r.width) + m.width * 2, height: ceil(r.height) + m.height * 2)
+    }
+    /// 文字のまわりの余白。飾りの大きいフォントは行の枠からはみ出すので、切れないように広く取る
+    private static func margin(_ c: Caption) -> CGSize {
+        let m = (c.width * 200 + 8) / 2
+        guard c.font != nil else { return CGSize(width: m, height: m) }
+        let f = font(c, 100) as CTFont, line = CTFontGetAscent(f) + CTFontGetDescent(f)
+        var side: CGFloat = 0, up: CGFloat = 0
+        for l in c.text.split(whereSeparator: \.isNewline) {
+            var one = c; one.text = String(l)
+            let t = CTLineCreateWithAttributedString(text(one, 100, edge: false))
+            let ink = CTLineGetBoundsWithOptions(t, .useGlyphPathBounds)
+            guard !ink.isNull, !ink.isInfinite else { continue }
+            let wide = CTLineGetTypographicBounds(t, nil, nil, nil)
+            side = max(side, -ink.minX, ink.maxX - wide)
+            up = max(up, ink.maxY - CTFontGetAscent(f), -ink.minY - CTFontGetDescent(f))
+        }
+        return CGSize(width: m + min(300, ceil(side)), height: m + min(300, line, ceil(up)))
     }
     static func wrap(_ o: inout VisualObject, _ s: VideoSettings) {
         let b = box(o.caption), k = o.caption.size * Double(s.height) / 100
@@ -68,7 +91,7 @@ enum Drawing {
                 c.translateBy(x: 0, y: CGFloat(h)); c.scaleBy(x: z, y: -z)
                 c.setLineJoin(.round)
                 UIGraphicsPushContext(c); defer { UIGraphicsPopContext() }
-                let m = (cap.width * 200 + 8) / 2, r = CGRect(x: m, y: m, width: b.width - m * 2, height: b.height - m * 2)
+                let m = margin(cap), r = CGRect(x: m.width, y: m.height, width: b.width - m.width * 2, height: b.height - m.height * 2)
                 if cap.width > 0 { text(cap, 100, edge: true).draw(with: r, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil) }
                 text(cap, 100, edge: false).draw(with: r, options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
             }

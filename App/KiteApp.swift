@@ -2,7 +2,7 @@ import SwiftUI
 
 @main struct KiteApp: App {
     @Environment(\.scenePhase) private var phase
-    init() { Diary.shared.begin() }
+    init() { Diary.shared.begin(); FontShelf.shared.open() }
     var body: some Scene {
         WindowGroup { ProjectList().preferredColorScheme(.dark) }
             .onChange(of: phase) { _, p in

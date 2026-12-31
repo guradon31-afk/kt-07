@@ -12,13 +12,22 @@ enum Typeface: String, Codable, CaseIterable, Identifiable {
     var label: String { switch self { case .gothic: return "ゴシック"; case .bold: return "極太ゴシック"; case .rounded: return "丸ゴシック"; case .serif: return "明朝" } }
 }
 struct Paint: Codable, Hashable { var r = 1.0, g = 1.0, b = 1.0 }
+/// 複数行の文字のそろえ方
+enum Lineup: String, Codable, CaseIterable, Identifiable {
+    case left, center, right
+    var id: String { rawValue }
+    var icon: String { switch self { case .left: return "text.alignleft"; case .center: return "text.aligncenter"; case .right: return "text.alignright" } }
+}
 struct Caption: Codable, Hashable {
     var text = "テキスト"
     var face = Typeface.bold
+    var font: String?               // 入れたフォントなどの名前。見つからないときはfaceで描く
     var size = 0.12                 // 画面の高さに対する文字の大きさ
     var color = Paint(), edge = Paint(r: 0, g: 0, b: 0)
     var width = 0.12                // 縁の太さ（文字の大きさに対する割合）
     var spacing = 0.0
+    var lineup = Lineup.center
+    var leading = 0.1               // 行の間（文字の大きさに対する割合）
 }
 /// 始まりから終わりまでかけて変わる量
 struct Travel: Codable, Equatable {
