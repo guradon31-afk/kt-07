@@ -157,6 +157,39 @@ void kp_bend(kp_image s, const kp_warp *k, int step, kp_image d, int index, int 
     bend(s.v, d.v, d.w / 2, d.h / 2, k->cx, k->cy, unit / 2, *k, t, per, step, true, a, b);
 }
 
+void kp_glitch(kp_image s, const float *rows, int count, const float *cells, int across, int down, const float *tint, kp_image d, int index, int parts) {
+    const int w = d.w, h = d.h, hw = w / 2, from = h / 2 * index / parts, to = h / 2 * (index + 1) / parts;
+    const size_t hn = size_t(hw); std::vector<int> pu(hn, 0), pv(hn, 0), at[3]; for (auto &a : at) a.resize(size_t(w));
+    auto wrap = [w](int v) { v %= w; return v < 0 ? v + w : v; };
+    auto byte = [](int v) { return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v); };
+    for (int p = from; p < to; p++) {
+        std::fill(pu.begin(), pu.end(), 0); std::fill(pv.begin(), pv.end(), 0);
+        for (int y = p * 2; y < p * 2 + 2; y++) {
+            const float row = rows[std::min(count - 1, int((double(y) + 0.5) * count / h))], *cell = cells + size_t(std::min(down - 1, y * down / h)) * across;
+            for (int c = 0; c < 3; c++) {
+                // 先に帯をずらし、その絵を色ごとにずらす。小さいずれは端で折り返すので、色のずれた分だけ端にまっすぐな帯が出る
+                int x = wrap(-int(std::lround(tint[c] * float(w)))), left = w;
+                while (left > 0) {
+                    const int k = std::min(across - 1, x * across / w), end = k == across - 1 ? w : std::max(x + 1, (w * (k + 1) + across - 1) / across), n = std::min(left, end - x), o = w - left;
+                    const float f = row + cell[k]; const int m = int(std::lround(f * float(w))); const bool turn = std::fabs(f) < 0.09f;
+                    for (int i = 0; i < n; i++) { int q = x + i - m; if (q < 0) q = turn ? std::min(w - 1, -q) : wrap(q); else if (q >= w) q = turn ? std::max(0, 2 * (w - 1) - q) : wrap(q); at[c][size_t(o + i)] = q; }
+                    x += n; if (x >= w) x = 0; left -= n;
+                }
+            }
+            const uint8_t *Y = s.y + size_t(y) * w, *U = s.u + size_t(p) * hw, *V = s.v + size_t(p) * hw; uint8_t *o = d.y + size_t(y) * w;
+            for (int x = 0; x < w; x++) {
+                int r = at[0][size_t(x)], g = at[1][size_t(x)], b = at[2][size_t(x)];
+                // 色ごとに別の場所から取り、RGBに直してから混ぜる（1を1024とした整数）
+                int R = (Y[r] - 16) * 1192 + 1836 * (V[r / 2] - 128), G = (Y[g] - 16) * 1192 - 218 * (U[g / 2] - 128) - 546 * (V[g / 2] - 128), B = (Y[b] - 16) * 1192 + 2163 * (U[b / 2] - 128);
+                const int top = 255 * 1024; R = std::max(0, std::min(top, R)) >> 4; G = std::max(0, std::min(top, G)) >> 4; B = std::max(0, std::min(top, B)) >> 4;
+                o[x] = byte(16 + ((R * 187 + G * 629 + B * 63 + 32768) >> 16));
+                pu[size_t(x / 2)] += -R * 103 - G * 347 + B * 450; pv[size_t(x / 2)] += R * 450 - G * 409 - B * 41;
+            }
+        }
+        for (int x = 0; x < hw; x++) { d.u[size_t(p) * hw + x] = byte(128 + ((pu[size_t(x)] + 131072) >> 18)); d.v[size_t(p) * hw + x] = byte(128 + ((pv[size_t(x)] + 131072) >> 18)); }
+    }
+}
+
 void kv_dot(const float *a, const float *b, int n, float *o) { float s[8] = {0}; int i = 0; for (; i + 8 <= n; i += 8) for (int k = 0; k < 8; k++) s[k] += a[i + k] * b[i + k]; float t = 0; for (int k = 0; k < 8; k++) t += s[k]; for (; i < n; i++) t += a[i] * b[i]; *o = t; }
 
 void kp_rgba(kp_image s, uint8_t *out, int stride) {

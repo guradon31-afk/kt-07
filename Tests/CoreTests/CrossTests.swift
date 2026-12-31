@@ -26,12 +26,24 @@ final class CrossTests: XCTestCase {
     func testBend() {
         let a = picture(160, 90), was = bytes(a); a.bend(Warp(), threads: 3); XCTAssertEqual(bytes(a), was)
         // 分担の数を変えても同じ絵になる
-        for k in Cross.Kind.allCases { for u in [0.3, 0.48, 0.5, 0.52, 0.8] { let w = Cross(kind: k, x: 0.3, y: 0.8).warp(u), p = picture(160, 90), q = picture(160, 90); p.bend(w, threads: 1); q.bend(w, threads: 7); XCTAssertEqual(bytes(p), bytes(q)); XCTAssertNotEqual(bytes(p), was) } }
+        for k in Cross.Kind.allCases { for u in [0.3, 0.48, 0.5, 0.52, 0.8] { let w = Cross(kind: k, x: 0.3, y: 0.8).warp(u), p = picture(160, 90), q = picture(160, 90); p.bend(w, threads: 1); q.bend(w, threads: 7); XCTAssertEqual(bytes(p), bytes(q), "\(k)"); XCTAssertNotEqual(bytes(p), was) } }
         // 縮小すると、中心は動かず、外側は折り返しで埋まる
         let p = picture(160, 90); p.bend(Warp(shrink: 2), threads: 2); XCTAssertEqual(Int(p.bytes[45 * 160 + 80]), Int(was[45 * 160 + 80]), accuracy: 42)
         // 真っ平らな映像は、明るさのほか変わらない
         let f = Still(64, 36); kp_fill(f.image, 116, 90, 150); f.bend(Warp(lens: 5, shrink: 1.5, turn: 1, blur: 0.5, swirl: 0.4), threads: 2); XCTAssertEqual(Set(bytes(f)), [116, 90, 150]); f.bend(Warp(gain: 0.5), threads: 1); XCTAssertEqual(f.bytes[0], 66)
         Still(2, 2).bend(Warp(lens: 3), threads: 2)
+    }
+    func testGlitch() {
+        let c = Cross(kind: .glitch), a = c.warp(0.45, at: 0.3).glitch!, b = c.warp(0.05, at: 0.03).glitch!
+        XCTAssertEqual(a, c.warp(0.45, at: 0.31).glitch); XCTAssertNotEqual(a.seed, c.warp(0.45, at: 0.34).glitch!.seed); XCTAssertGreaterThan(a.spread, b.spread * 2)
+        // ずれの散らばりは、決めた大きさになる
+        var all: [Float] = []; for i in 0..<60 { all += Glitch(spread: 0.07, tint: 1, seed: i).table().rows }
+        let v = (all.reduce(0) { $0 + $1 * $1 } / Float(all.count)).squareRoot(); XCTAssertEqual(v, 0.07, accuracy: 0.008)
+        // ずれがなければ元の映像のまま（色の変換の丸めだけ）
+        let p = picture(160, 90); for i in 0..<(80 * 45) { p.image.u[i] = 122; p.image.v[i] = 133 }; let was = bytes(p); p.glitch(Glitch(spread: 0, tint: 0, seed: 3), threads: 3); let gap = zip(bytes(p), was).map { abs(Int($0) - Int($1)) }; XCTAssertLessThanOrEqual(gap.max()!, 2)
+        // 大きさの違う画面でも、模様は同じ場所に出る
+        let t = a.table(), u = a.table(); XCTAssertEqual(t.rows, u.rows); XCTAssertEqual(t.cells, u.cells); XCTAssertEqual(t.tint, u.tint)
+        let q = picture(160, 90); q.glitch(Glitch(spread: 3, tint: 30, seed: 1), threads: 5); Still(2, 2).glitch(a, threads: 3)
     }
     func testStage() throws {
         var p = Project(name: "a"); p.tempo[0].bpm = 60

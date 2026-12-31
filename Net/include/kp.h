@@ -24,6 +24,8 @@ typedef struct { double cx, cy, lens, shrink, turn, blur, swirl, gain; } kp_warp
 /// 2回に分けて混ぜる。step 0で sからd、step 1で もう一度 sからd。kp_smears が0なら step 0だけでよい
 int kp_smears(const kp_warp *k);
 void kp_bend(kp_image s, const kp_warp *k, int step, kp_image d, int index, int count);
+/// 横の帯ずれと色ずれ。rows は上から下までを等分した段ごとのずれ、cells は across×down の四角ごとに足すずれ、tint は赤・緑・青のずれ。どれも画面の幅を1とし、はみ出した分は反対側から出る
+void kp_glitch(kp_image s, const float *rows, int count, const float *cells, int across, int down, const float *tint, kp_image d, int index, int parts);
 /// 色に透明度を掛けたRGBAを取り込む
 void kp_alpha(const uint8_t *rgba, int stride, kp_image d);
 /// 2つの波形の似ている度合い

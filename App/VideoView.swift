@@ -728,15 +728,19 @@ private struct CrossSection: View {
             Picker("種類", selection: bind(\.kind)) { ForEach(Cross.Kind.allCases) { Text($0.label).tag($0) } }
             Knob(title: "長さ（秒）", value: length, range: 0.1...6, format: "%.2f")
             Knob(title: "強さ", value: bind(\.power), range: 0.1...3, format: "%.2f")
-            Knob(title: "ブラー", value: bind(\.blur), range: 0...3, format: "%.2f")
-            Knob(title: "切り替わった直後の暗さ", value: bind(\.dim), range: 0...3, format: "%.2f")
-            Toggle("向きを逆にする", isOn: bind(\.back))
+            Knob(title: c.kind == .glitch ? "色ずれ" : "ブラー", value: bind(\.blur), range: 0...3, format: "%.2f")
+            if c.kind != .glitch {
+                Knob(title: "切り替わった直後の暗さ", value: bind(\.dim), range: 0...3, format: "%.2f")
+                Toggle("向きを逆にする", isOn: bind(\.back))
+            }
         } header: { Text("トランジション") } footer: { Text(c.kind.note) }
         Section {
             Button("切り替わる位置を、一番近い映像の切れ目に合わせる", systemImage: "scope") { editor.snapCross(id) }
             Knob(title: "切り替わる位置（0〜1）", value: bind(\.cut), range: 0.05...0.95, format: "%.2f")
-            Knob(title: "中心の横", value: bind(\.x), range: 0...1, format: "%.2f")
-            Knob(title: "中心の縦", value: bind(\.y), range: 0...1, format: "%.2f")
+            if c.kind != .glitch {
+                Knob(title: "中心の横", value: bind(\.x), range: 0...1, format: "%.2f")
+                Knob(title: "中心の縦", value: bind(\.y), range: 0...1, format: "%.2f")
+            }
             Stepper("レイヤー：\(editor.object(id)?.layer ?? 1)", value: Binding(get: { editor.object(id)?.layer ?? 1 }, set: { v in editor.editObject(id) { $0.layer = v } }), in: 1...100)
         } footer: { Text("白い線が切り替わる瞬間です。これより下のレイヤーと、トラックの映像にまとめてかかります。上のレイヤーにはかかりません") }
     }

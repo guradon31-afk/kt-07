@@ -415,7 +415,7 @@ final class Editor {
 
     /// 赤い線に一番近い映像の切れ目に、場面の切り替えを置く
     func putCross(_ k: Cross.Kind) -> UUID {
-        let p = project, now = p.beat(player.seconds), at = p.seam(now, within: 1.5) ?? now, t = p.seconds(at), half = k == .lens ? 1.0 : 0.5
+        let p = project, now = p.beat(player.seconds), at = p.seam(now, within: 1.5) ?? now, t = p.seconds(at), half = k.half
         var o = VisualObject(name: k.label, kind: .cross); o.cross.kind = k
         o.beat = p.beat(max(0, t - half)); o.length = p.beat(t + half) - o.beat; o.cross.cut = t < half ? max(0.05, t / (t + half)) : 0.5
         // 今ある映像より手前に置く

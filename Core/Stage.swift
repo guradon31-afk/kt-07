@@ -359,7 +359,7 @@ struct Stage {
         rows.compactMap { r in
             guard let c = cue(r, t) else { return nil }
             var l = Layer(track: r.id, media: c.media, time: c.source(t), video: r.video)
-            if let o = r.object, o.kind == .cross { l.object = o; l.warp = o.cross.warp((t - c.start) / max(1e-6, c.end - c.start)); return l }
+            if let o = r.object, o.kind == .cross { l.object = o; l.warp = o.cross.warp((t - c.start) / max(1e-6, c.end - c.start), at: t - c.start); return l }
             (l.flipX, l.flipY) = r.video.flip.at(c.index)
             l.opacity = r.video.opacity
             let m = r.video.motion
