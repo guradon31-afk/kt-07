@@ -2,7 +2,7 @@ import Foundation
 
 struct Biquad {
     var b0 = 1.0, b1 = 0.0, b2 = 0.0, a1 = 0.0, a2 = 0.0
-    enum Kind { case highPass, lowShelf, peak, highShelf }
+    enum Kind { case highPass, lowPass, bandPass, notch, lowShelf, peak, highShelf }
     init(_ kind: Kind, _ f: Double, db: Double = 0, q: Double = 0.707) {
         let A = pow(10, db / 40), w = 2 * Double.pi * f / sampleRate
         let c = cos(w), al = sin(w) / (2 * q), s = 2 * sqrt(A) * al
@@ -10,6 +10,12 @@ struct Biquad {
         switch kind {
         case .highPass:
             b0 = (1 + c) / 2; b1 = -(1 + c); b2 = b0; a0 = 1 + al; a1 = -2 * c; a2 = 1 - al
+        case .lowPass:
+            b0 = (1 - c) / 2; b1 = 1 - c; b2 = b0; a0 = 1 + al; a1 = -2 * c; a2 = 1 - al
+        case .bandPass:
+            b0 = al; b1 = 0; b2 = -al; a0 = 1 + al; a1 = -2 * c; a2 = 1 - al
+        case .notch:
+            b0 = 1; b1 = -2 * c; b2 = 1; a0 = 1 + al; a1 = -2 * c; a2 = 1 - al
         case .peak:
             b0 = 1 + al * A; b1 = -2 * c; b2 = 1 - al * A; a0 = 1 + al / A; a1 = -2 * c; a2 = 1 - al / A
         case .lowShelf:
@@ -68,7 +74,7 @@ extension Effects {
     func isOn(_ x: FX) -> Bool {
         switch x {
         case .kero: return kero.on
-        case .eq: return lowCut > 20.5 || low != 0 || mid != 0 || high != 0
+        case .eq: return eq.works
         case .attack: return attack != 0 || sustain != 0
         case .comp: return comp
         case .ott: return ott.on
@@ -85,7 +91,7 @@ extension Effects {
         for x in FX.tidy(order, FX.standard) where isOn(x) {
             switch x {
             case .kero: kero.apply(&l, &r, notes)
-            case .eq: equalize(&l, &r)
+            case .eq: eq.apply(&l, &r)
             case .attack: shapeTransients(&l, &r)
             case .comp: compress(&l, &r)
             case .ott: ott.apply(&l, &r)
@@ -96,14 +102,6 @@ extension Effects {
             case .max: max.apply(&l, &r)
             }
         }
-    }
-    private func equalize(_ l: inout [Float], _ r: inout [Float]?) {
-        var f: [Biquad] = []
-        if lowCut > 20.5 { f.append(Biquad(.highPass, lowCut)) }
-        if low != 0 { f.append(Biquad(.lowShelf, 150, db: low)) }
-        if mid != 0 { f.append(Biquad(.peak, midFreq, db: mid, q: 1)) }
-        if high != 0 { f.append(Biquad(.highShelf, 6000, db: high)) }
-        for b in f { b.run(&l); if r != nil { b.run(&r!) } }
     }
     private func compress(_ l: inout [Float], _ r: inout [Float]?) {
         let att = exp(-1 / (0.005 * sampleRate)), rel = exp(-1 / (0.1 * sampleRate))

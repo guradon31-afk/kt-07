@@ -7,6 +7,7 @@ struct ItemSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var unit = 0
     @State private var files = false
+    @State private var choosing = false
     @State private var renaming = false
     @State private var newName = ""
 
@@ -28,7 +29,7 @@ struct ItemSheet: View {
                     place(i)
                     fades(i)
                     Section("エフェクト") {
-                        NavigationLink { EffectsSheet(fx: Binding(get: { items.first?.fx ?? Effects() }, set: { v in editor.editItems(ids) { $0.fx = v } })).navigationTitle("このアイテムのエフェクト") } label: { LabeledContent("FX", value: i.fx?.active == true ? "使用中" : "なし") }
+                        NavigationLink { EffectsSheet(fx: Binding(get: { items.first?.fx ?? Effects() }, set: { v in editor.editItems(ids) { $0.fx = v } }), scope: project.tracks.first { $0.items.contains { $0.id == i.id } }.map { EQScope(editor: editor, track: $0.id) }).navigationTitle("このアイテムのエフェクト") } label: { LabeledContent("FX", value: i.fx?.active == true ? "使用中" : "なし") }
                     }
                     options(i)
                     takes(i)
@@ -40,6 +41,7 @@ struct ItemSheet: View {
             .navigationTitle(items.count > 1 ? "\(items.count)個のアイテム" : "アイテムのプロパティ")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("完了") { dismiss() } }
+            .sheet(isPresented: $choosing) { ClipPicker(editor: editor, title: "素材を選ぶ", verb: "これにする") { assign(clip: $0, media: nil) } }
             .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .audio]) { r in
                 guard case .success(let u) = r else { return }
                 Task { if let m = await editor.addMedia(u) { assign(clip: nil, media: m) } }
@@ -77,7 +79,7 @@ struct ItemSheet: View {
         return Section("テイクのメディアソース") {
             LabeledContent("今のソース", value: clip?.name ?? media?.name ?? "空のアイテム")
             if let r = project.region(t) { LabeledContent("長さ", value: String(format: "%.3f秒", r.length)) }
-            Menu("切り出した素材から選ぶ") { ForEach(project.clips) { c in Button(c.name) { assign(clip: c, media: nil) } } }
+            Button("切り出した素材から選ぶ") { choosing = true }
                 .disabled(project.clips.isEmpty)
             Menu("読み込み済みのファイルから選ぶ") { ForEach(project.media.filter(\.hasSound)) { m in Button(m.name) { assign(clip: nil, media: m) } } }
                 .disabled(project.media.isEmpty)
@@ -285,7 +287,7 @@ struct ConvertSheet: View {
                 Section {
                     Picker("素材", selection: $o.clip) {
                         Text("空のアイテム（あとで選ぶ）").tag(UUID?.none)
-                        ForEach(editor.project.clips) { Text($0.name).tag(UUID?.some($0.id)) }
+                        clipTags(editor.project)
                     }
                     if !o.drum {
                         NumberRow(title: "ピッチ0の音（\(noteName(Int(o.base.rounded())))）", value: $o.base, step: 1, range: 0...127, digits: 2)

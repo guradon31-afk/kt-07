@@ -109,37 +109,42 @@ private extension AVAudioPlayerNode {
 
 struct ExtractSheet: View {
     let editor: Editor
-    let media: Media
+    let from: Material
     @Environment(\.dismiss) private var dismiss
     @State private var done = 0.0
     @State private var working = false
     @State private var made: [Media] = []
+    @State private var clips: [Clip] = []
     @State private var error: String?
     @State private var gate = Scribe.Gate()
+    @AppStorage("extract.library") private var share = false
     var body: some View {
         NavigationStack {
             Form {
-                Section(media.name) {
+                Section(from.name) {
                     if working { ProgressView(value: done); Button("中止", role: .destructive) { gate.stop() } }
-                    else if made.isEmpty { Button("声と伴奏に分ける", systemImage: "waveform.path.ecg") { run() }.disabled(!Extract.available) }
-                    else {
-                        ForEach(made) { m in Label(m.name, systemImage: "checkmark.circle.fill").foregroundStyle(.green) }
-                        Text("「元の動画・音声」に追加しました。切り出しにも、配置にも使えます").font(.caption).foregroundStyle(.secondary)
-                        Button("2つとも配置画面に並べる") {
+                    else if made.isEmpty && clips.isEmpty {
+                        if from.clip != nil { Toggle("できた素材をライブラリにも保存", isOn: $share) }
+                        Button("ボーカルと伴奏に分ける", systemImage: "waveform.path.ecg") { run() }.disabled(!Extract.available)
+                    } else {
+                        ForEach(made) { m in HStack { Label(m.name, systemImage: m.hasVideo ? "film" : "music.note"); Spacer(); HearButton(editor: editor, key: m.id) { editor.hear(m) } } }
+                        ForEach(clips) { c in HStack { Label(c.name, systemImage: "checkmark.circle.fill"); Spacer(); HearButton(editor: editor, key: c.id) { editor.hear(c, toggle: true) } } }
+                        Text(clips.isEmpty ? "「元の動画・音声」に追加しました。切り出しにも、配置にも使えます" : "「切り出した素材」に追加しました").font(.caption).foregroundStyle(.secondary)
+                        if !made.isEmpty { Button("2つとも配置画面に並べる") {
                             let at = editor.project.beat(0)
                             editor.edit { p in for m in made {
                                 var k = Take(name: m.name, media: m.id); k.method = .music
                                 var t = Track(name: m.name, mode: .items); t.items = [Item(beat: at, length: p.beat(p.seconds(at) + m.duration) - at, takes: [k])]; p.tracks.append(t)
                             } }
                             dismiss()
-                        }
+                        } }
                     }
                     if let error { Text(error).foregroundStyle(.red).font(.callout) }
                 }
-                Section { Text("iPhoneに入っている音声分離を使います。曲によっては、伴奏が声に残ったり、コーラスや楽器の音が声に混ざったりします。動画の場合、映像との対応もそのまま残ります").font(.caption).foregroundStyle(.secondary) }
+                Section { Text("できたものの名前は「vocal_」と「inst_」で始まります。動画は、映像の付いた動画のまま音だけが入れ替わります（その分、容量を使います）。曲によっては、伴奏に声が残ったり、コーラスや楽器の音が声に混ざったりします").font(.caption).foregroundStyle(.secondary) }
             }
-            .navigationTitle("ボーカル抽出").navigationBarTitleDisplayMode(.inline)
-            .toolbar { Button("閉じる") { gate.stop(); dismiss() } }
+            .navigationTitle("ボーカル除去・抽出").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("閉じる") { gate.stop(); editor.hush(); dismiss() } }
         }.interactiveDismissDisabled(working)
     }
     private func run() {
@@ -147,21 +152,13 @@ struct ExtractSheet: View {
         UIApplication.shared.isIdleTimerDisabled = true
         Task {
             defer { working = false; UIApplication.shared.isIdleTimerDisabled = false }
-            do { made = try await editor.extract(media) { v in Task { @MainActor in done = v }; return g.pass() } }
-            catch is CancellationError {} catch { self.error = error.localizedDescription }
+            let keep: (Double) -> Bool = { v in Task { @MainActor in done = v }; return g.pass() }
+            do {
+                if let c = from.clip {
+                    clips = try await editor.extract(clip: c, keep: keep)
+                    if share { _ = try Shelf.shared.save(Set(clips.map(\.id)), from: editor) }
+                } else { made = try await editor.extract(from.media, keep: keep) }
+            } catch is CancellationError {} catch { self.error = error.localizedDescription }
         }
-    }
-}
-
-extension Editor {
-    /// 声と伴奏に分け、一覧に加える
-    func extract(_ m: Media, keep: @escaping (Double) -> Bool) async throws -> [Media] {
-        let u = dir.appendingPathComponent(m.file), d = dir
-        let n = try await Task.detachedValue { try await Extract.run(u, d, seconds: m.duration, keep: keep) }
-        // 声から切り出しても映像が付くように、元の動画を覚えておく
-        let from = m.hasVideo ? m.id : m.origin
-        let a = Media(name: m.name + "（声）", file: n.voice, duration: m.duration, hasVideo: false, origin: from), b = Media(name: m.name + "（伴奏）", file: n.rest, duration: m.duration, hasVideo: false, origin: from)
-        edit { $0.media += [a, b] }
-        return [a, b]
     }
 }

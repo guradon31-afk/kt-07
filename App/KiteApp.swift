@@ -2,10 +2,12 @@ import SwiftUI
 
 @main struct KiteApp: App {
     @Environment(\.scenePhase) private var phase
+    init() { Diary.shared.begin(); FontShelf.shared.open() }
     var body: some Scene {
         WindowGroup { ProjectList().preferredColorScheme(.dark) }
             .onChange(of: phase) { _, p in
-                Front.active = p != .background; if p == .background { Pace.shared.left() }
+                Front.active = p != .background
+                if p == .background { Pace.shared.left(); Diary.shared.note("裏へ") } else if p == .active { Diary.shared.note("前へ") }
                 if p == .active { Scribe.shared.returned(); Filmer.shared.returned() }
             }
     }
@@ -15,6 +17,8 @@ struct ProjectList: View {
     @State private var items: [Project] = []
     @State private var path: [UUID] = []
     @State private var naming = false
+    @State private var crashed: String?
+    @State private var told = false
     @State private var about = false
     @State private var name = ""
     @State private var doomed: Project?
@@ -56,7 +60,15 @@ struct ProjectList: View {
                 }
                 Button("キャンセル", role: .cancel) { doomed = nil }
             }
-            .onAppear { items = Files.all() }
+            .onAppear { items = Files.all(); if let b = Diary.shared.broken, !told { told = true; crashed = b } }
+            .sheet(isPresented: Binding(get: { crashed != nil }, set: { if !$0 { crashed = nil } })) {
+                VStack(spacing: 16) {
+                    Text("前回は「\(crashed ?? "")」の途中でアプリが終わりました").font(.headline).multilineTextAlignment(.center)
+                    Text("耳コピは、同じ曲を選ぶと続きから再開できます。原因を調べるときは、下の記録を送ってください。曲や音声は入っていません").font(.callout).foregroundStyle(.secondary)
+                    DiaryLink().buttonStyle(.borderedProminent)
+                    Button("閉じる") { crashed = nil }
+                }.padding().presentationDetents([.height(300)])
+            }
         }
     }
 }
@@ -78,6 +90,7 @@ struct EditorHost: View {
 struct EditorView: View {
     let editor: Editor
     @State private var tab = 0
+    @State private var filming = false
     @State private var exported: URL?
     private let clock = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
     var body: some View {
@@ -105,7 +118,15 @@ struct EditorView: View {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 Button("取り消す", systemImage: "arrow.uturn.backward") { editor.undo() }.disabled(!editor.canUndo)
                 Button("やり直す", systemImage: "arrow.uturn.forward") { editor.redo() }.disabled(!editor.canRedo)
-                Button("書き出す", systemImage: "square.and.arrow.up") { Task { exported = await editor.export() } }
+                Menu("書き出す", systemImage: "square.and.arrow.up") {
+                    Button("全部をWAVで", systemImage: "waveform") { Task { exported = await editor.export() } }
+                    Button(editor.range == nil ? "選んだ範囲をWAVで（範囲がありません）" : "選んだ範囲をWAVで（\(editor.rangeText)）", systemImage: "arrow.left.and.right") { let r = editor.range; Task { exported = await editor.export(range: r) } }.disabled(editor.range == nil)
+                    Button("選んだ音声だけをWAVで", systemImage: "square.dashed") {
+                        let i = editor.pickedItems; guard let a = i.map(\.beat).min(), let b = i.map({ $0.beat + $0.length }).max(), b > a else { return }
+                        let ids = editor.picked; Task { exported = await editor.export(range: a...b, only: ids) }
+                    }.disabled(editor.picked.isEmpty)
+                    Button("動画（MP4）…", systemImage: "film") { filming = true }
+                }
             }
         }
         .onReceive(clock) { _ in editor.tick() }
@@ -114,6 +135,7 @@ struct EditorView: View {
         .alert("お知らせ", isPresented: Binding(get: { editor.message != nil }, set: { if !$0 { editor.message = nil } })) {
             Button("OK") {}
         } message: { Text(editor.message ?? "") }
+        .sheet(isPresented: $filming) { FilmSheet(editor: editor) }
         .sheet(isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
             VStack(spacing: 20) {
                 Text("WAVを書き出しました").font(.headline)

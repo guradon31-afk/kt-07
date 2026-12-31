@@ -20,8 +20,10 @@ struct ClipsView: View {
     @State private var photo: PhotosPickerItem?
     @State private var files = false
     @State private var editing: Clip?
-    @State private var extracting: Media?
-    @State private var spelling: Media?
+    @State private var extracting: Material?
+    @State private var spelling: Material?
+    @State private var library = false
+    @State private var desk = ClipDesk()
     var body: some View {
         List {
             Section("読み込む") {
@@ -34,45 +36,22 @@ struct ClipsView: View {
                         Image(systemName: m.hasVideo ? "film" : "music.note")
                         Text(m.name).lineLimit(1)
                         Spacer()
-                        Menu {
-                            Button("ボーカル抽出（声と伴奏に分ける）", systemImage: "waveform.path.ecg") { extracting = m }
-                            Button("五十音に切り抜く", systemImage: "character.book.closed.ja") { spelling = m }
-                        } label: { Image(systemName: "wand.and.stars") }.accessibilityLabel("素材作りの道具")
+                        ToolMenu { extracting = Material(media: m) } spell: { spelling = Material(media: m) }
+                        HearButton(editor: editor, key: m.id) { editor.hear(m) }
                         Button("切り出す") {
                             editing = Clip(name: "素材\(editor.project.clips.count + 1)", media: m.id, start: 0, vowel: 0, end: min(1, m.duration))
                         }.buttonStyle(.bordered)
                     }
                 }
             }
-            Section("切り出した素材") {
-                let unknown = editor.project.clips.filter { $0.raw == nil && $0.unheard }
+            let unknown = editor.project.clips.filter { $0.raw == nil && $0.unheard }
+            Section {
+                Button("ライブラリから取り出す", systemImage: "books.vertical") { library = true }
                 if !unknown.isEmpty { Button("音程が未検出の素材をまとめて検出（\(unknown.count)個）", systemImage: "waveform.badge.magnifyingglass") { Task { await editor.hearClips(unknown.map(\.id)) } }.disabled(editor.busy) }
-                ForEach(editor.project.clips) { c in
-                    Button { editing = c } label: {
-                        HStack {
-                            Text(c.name); if c.edit != nil { Image(systemName: "wand.and.stars").foregroundStyle(.yellow).font(.caption) }; Spacer()
-                            Text(String(format: "%@  %.2f秒", noteName(Int(c.root.rounded())), c.end - c.start)).foregroundStyle(.secondary)
-                        }
-                    }.foregroundStyle(.primary)
-                    .swipeActions(edge: .leading) {
-                        Button("複製") { editor.edit { p in
-                            guard let i = p.clips.firstIndex(where: { $0.id == c.id }) else { return }
-                            var n = c; n.id = UUID(); n.name = c.name + " 複製"; p.clips.insert(n, at: i + 1)
-                        } }.tint(.blue)
-                    }
-                }
-                .onDelete { s in
-                    editor.edit { p in
-                        let ids = s.map { p.clips[$0].id }
-                        p.clips.remove(atOffsets: s)
-                        for i in p.tracks.indices { if let c = p.tracks[i].clip, ids.contains(c) { p.tracks[i].clip = nil } }
-                        for t in p.tracks.indices { for i in p.tracks[t].items.indices { for k in p.tracks[t].items[i].takes.indices {
-                            if let c = p.tracks[t].items[i].takes[k].clip, ids.contains(c) { p.tracks[t].items[i].takes[k].clip = nil }
-                        } } }
-                    }
-                }
             }
+            ClipShelves(editor: editor, desk: desk, edit: { editor.hush(); editing = $0 }, extract: { extracting = $0 }, spell: { spelling = $0 })
         }
+        .modifier(ClipDeskAlerts(editor: editor, desk: desk))
         .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .audio]) { r in
             if case .success(let u) = r { Task { _ = await editor.addMedia(u) } }
         }
@@ -87,8 +66,9 @@ struct ClipsView: View {
                 } catch { editor.message = "動画を取り出せませんでした: \(error.localizedDescription)" }
             }
         }
-        .sheet(item: $extracting) { m in ExtractSheet(editor: editor, media: m) }
-        .sheet(item: $spelling) { m in KanaSheet(editor: editor, media: m) }
+        .sheet(isPresented: $library) { LibraryView(editor: editor) }
+        .sheet(item: $extracting) { m in ExtractSheet(editor: editor, from: m) }
+        .sheet(item: $spelling) { m in KanaSheet(editor: editor, from: m) }
         .sheet(item: $editing) { c in ClipEditor(editor: editor, clip: c) }
     }
 }
@@ -117,6 +97,12 @@ struct ClipEditor: View {
     @State private var working = false
     @State private var note = 60
     @State private var error: String?
+    /// 今鳴らしているもの。from は元ファイルの秒
+    private struct Run { var from: Double; var length: Double; var loop: Bool; var test = false }
+    @State private var run: Run?
+    @State private var cursor: Double?           // 次に鳴らし始める位置
+    @State private var starting: Task<Void, Never>?
+    @AppStorage("cut.loop") private var loop = false
 
     private var media: Media? { editor.project.media.first { $0.id == clip.media } }
     private var url: URL? { media.map { editor.dir.appendingPathComponent($0.file) } }
@@ -127,15 +113,19 @@ struct ClipEditor: View {
             ScrollView {
                 VStack(spacing: 14) {
                     if let image { Image(uiImage: image).resizable().scaledToFit().frame(maxHeight: 180) }
-                    GeometryReader { g in wave(g.size) }
-                        .frame(height: 150)
-                    Text("緑=始まり　黄=伸ばし始め　赤=終わり。線の近くをドラッグで調整、離れた所で横移動、2本指で拡大")
+                    GeometryReader { g in
+                        wave(g.size).overlay {
+                            TimelineView(.animation(paused: run == nil)) { _ in Canvas { ctx, s in head(ctx, s) } }.allowsHitTesting(false)
+                        }
+                    }
+                    .frame(height: 170).clipShape(.rect(cornerRadius: 8))
+                    transport
+                    Text("波形をタップすると、そこから再生します。緑=始まり　黄=伸ばし始め　赤=終わり。線の近くをドラッグで調整、離れた所で横移動、2本指で拡大")
                         .font(.caption).foregroundStyle(.secondary)
                     nudge("始まり", \.start, .green)
                     nudge("伸ばし始め", \.vowel, .yellow)
                     nudge("終わり", \.end, .red)
                     HStack {
-                        Button("元の音を聞く") { play(nil) }
                         Button("検出し直す") { ownRoot = false; ownVowel = false; heard = nil; Task { await detect() } }.buttonStyle(.borderedProminent)
                         if working { ProgressView() }
                     }.buttonStyle(.bordered)
@@ -143,9 +133,9 @@ struct ClipEditor: View {
                     Text(ownRoot ? "手で決めた音程、または保存済みの音程です" : "音程は自動で検出しています。範囲を変えると検出し直します").font(.caption).foregroundStyle(.secondary)
                     HStack {
                         Stepper("試す音: \(noteName(note))", value: $note, in: 24...96)
-                        Button("鳴らす") { play(note) }.buttonStyle(.bordered)
+                        Button { run?.test == true ? halt() : play(note) } label: { Label(run?.test == true ? "止める" : "鳴らす", systemImage: run?.test == true ? "stop.fill" : "play.fill") }.buttonStyle(.bordered)
                     }
-                    Button { shaping = true } label: {
+                    Button { halt(); shaping = true } label: {
                         Label(clip.edit == nil ? "声を加工する（長さ・音程・音量）" : "声の加工を続ける", systemImage: "wand.and.stars").frame(maxWidth: .infinity)
                     }.buttonStyle(.borderedProminent).disabled(clip.end - clip.start > 30)
                     if clip.end - clip.start > 30 { Text("加工できるのは30秒までです").font(.caption).foregroundStyle(.secondary) }
@@ -155,10 +145,10 @@ struct ClipEditor: View {
             }
             .navigationTitle("切り出し").navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { dismiss() } }
+                ToolbarItem(placement: .cancellationAction) { Button("キャンセル") { halt(); dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("保存") {
-                        working = true
+                        halt(); working = true
                         Task { if await editor.saveClip(clip) { dismiss() } else { error = editor.message; editor.message = nil }; working = false }
                     }.disabled(working)
                 }
@@ -174,8 +164,12 @@ struct ClipEditor: View {
             }
             .task(id: "\(clip.start) \(clip.end)") {
                 try? await Task.sleep(for: .milliseconds(350))
-                if !Task.isCancelled { await detect() }
+                if Task.isCancelled { return }
+                // くり返し中は、直した範囲ですぐ鳴らし直す
+                if let r = run, r.loop, !r.test, r.from != clip.start || abs(r.length - (clip.end - clip.start)) > 0.0005 { listen(nil) }
+                await detect()
             }
+            .onDisappear { halt() }
             .task(id: clip.start) {
                 guard let url, media?.hasVideo == true else { return }
                 try? await Task.sleep(for: .milliseconds(150))
@@ -212,6 +206,7 @@ struct ClipEditor: View {
         return Canvas { ctx, s in draw(ctx, s) }
             .background(Color(white: 0.1))
             .contentShape(Rectangle())
+            .onTapGesture { p in listen(max(0, min(total - 0.01, left + Double(p.x) / width * span))) }
             .gesture(DragGesture(minimumDistance: 2).onChanged { g in
                 if zooming { return }
                 if !moving {
@@ -273,15 +268,71 @@ struct ClipEditor: View {
         } catch is CancellationError {} catch { self.error = error.localizedDescription }
     }
 
-    private func play(_ pitch: Int?) {
+    // MARK: 再生
+
+    /// 大きな再生ボタンと、今の位置
+    private var transport: some View {
+        let on = run != nil && run?.test == false
+        return VStack(spacing: 6) {
+            HStack(spacing: 34) {
+                Button { let was = on; halt(); cursor = nil; if was { listen(nil) } } label: { Image(systemName: "backward.end.fill").font(.title2).frame(width: 48, height: 48) }.accessibilityLabel("始まりに戻す")
+                Button { if on { cursor = place(); halt() } else { listen(cursor) } } label: {
+                    Image(systemName: on ? "pause.fill" : "play.fill").font(.system(size: 28)).foregroundStyle(.white)
+                        .frame(width: 66, height: 66).background(on ? Color.orange : Color.accentColor, in: .circle)
+                }.accessibilityLabel(on ? "一時停止" : "範囲を再生")
+                Button { loop.toggle(); if on { listen(nil) } } label: {
+                    Image(systemName: "repeat").font(.title2).frame(width: 48, height: 48).foregroundStyle(loop ? Color.white : Color.secondary).background(loop ? Color.accentColor.opacity(0.6) : Color.clear, in: .circle)
+                }.accessibilityLabel(loop ? "くり返しを切る" : "くり返す")
+            }.buttonStyle(.plain)
+            TimelineView(.animation(minimumInterval: 0.05, paused: run == nil)) { _ in
+                let t = place() ?? cursor ?? clip.start
+                Text(t < clip.start - 0.0005 || t > clip.end + 0.0005 ? String(format: "範囲の外　%.2f秒", t) : String(format: "%.2f / %.2f秒", max(0, t - clip.start), clip.end - clip.start)).font(.callout).monospacedDigit().foregroundStyle(run == nil ? Color.secondary : Color.primary)
+            }
+        }
+    }
+    /// 今鳴っている所（元ファイルの秒）
+    private func place() -> Double? {
+        guard let r = run, !r.test, let s = editor.player.previewed else { return nil }
+        return r.from + (r.loop ? s.truncatingRemainder(dividingBy: r.length) : min(s, r.length))
+    }
+    private func head(_ ctx: GraphicsContext, _ s: CGSize) {
+        guard let t = place() ?? cursor else { return }
+        let x = (t - left) / span * Double(s.width), h = Double(s.height)
+        if run != nil, let r = run { let a = (r.from - left) / span * Double(s.width); ctx.fill(Path(CGRect(x: a, y: 0, width: max(0, x - a), height: h)), with: .color(.white.opacity(0.16))) }
+        ctx.fill(Path(CGRect(x: x - 1.5, y: 0, width: 3, height: h)), with: .color(.white))
+        var p = Path(); p.move(to: CGPoint(x: x - 8, y: 0)); p.addLine(to: CGPoint(x: x + 8, y: 0)); p.addLine(to: CGPoint(x: x, y: 11)); p.closeSubpath()
+        ctx.fill(p, with: .color(.white))
+    }
+    private func halt() { starting?.cancel(); starting = nil; run = nil; editor.hush() }
+    /// at から鳴らす。範囲の中なら終わりまで、外なら5秒間。nil なら範囲の頭から
+    private func listen(_ at: Double?) {
         guard let url else { return }
-        let c = clip; working = true; error = nil
-        Task {
+        halt(); error = nil
+        if editor.playing { editor.toggle() }
+        let inside = at.map { $0 >= clip.start && $0 < clip.end - 0.005 } ?? true, again = loop && inside
+        let from = again || at == nil ? clip.start : at!, to = inside ? clip.end : min(total, from + 5)
+        cursor = at == nil || again ? nil : at
+        starting = Task {
+            do {
+                let x = try await Task.detachedValue { try await MediaIO.decode(url, from: from, to: to).mono }
+                if Task.isCancelled { return }
+                try editor.player.preview(x, loop: again); let length = max(0.01, to - from); run = Run(from: from, length: length, loop: again)
+                if again { return }
+                try? await Task.sleep(for: .seconds(length + 0.05))
+                if !Task.isCancelled { run = nil; cursor = nil; editor.player.stopPreview() }
+            } catch is CancellationError {} catch { self.error = error.localizedDescription }
+        }
+    }
+
+    /// 音程を変えて試す
+    private func play(_ pitch: Int) {
+        guard let url else { return }
+        halt(); let c = clip; working = true; error = nil
+        starting = Task {
             defer { working = false }
             do {
                 let x = try await Task.detachedValue { () async throws -> [Float] in
                     let s = try await MediaIO.decode(url, from: c.start, to: c.end)
-                    guard let pitch else { return s.mono }
                     var m = s.mono, vowel = c.vowel - c.start, center = c.root
                     if let e = c.edit?.fitted(start: c.start, end: c.end), !e.isPlain {
                         let t = detectPitch(m), f = e.fill ? t.filled() : t
@@ -291,7 +342,10 @@ struct ClipEditor: View {
                     let v = Voice(m, vowelSeconds: vowel, root: center)
                     return v.tuned(pitch: Double(pitch), length: max(m.count, 24_000), flatten: true, stretch: true, formant: 0)
                 }
-                try editor.player.preview(x)
+                if Task.isCancelled { return }
+                try editor.player.preview(x); run = Run(from: 0, length: 1, loop: false, test: true)
+                try? await Task.sleep(for: .seconds(Double(x.count) / sampleRate + 0.05))
+                if !Task.isCancelled { run = nil }
             } catch { self.error = error.localizedDescription }
         }
     }

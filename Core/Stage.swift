@@ -186,6 +186,8 @@ struct Layer: Equatable {
     var wide = 1.0
     var scale = 1.0, dx = 0.0, dy = 0.0, turn = 0.0, opacity = 1.0
     var skewX = 0.0, skewY = 0.0
+    var reveal: Double?             // 1文字ずつ出している途中の時刻
+    var warp: Warp?                 // 場面の切り替え。ここまでに描いた画面をゆがませる
 
     /// 画面全体を隙間なく覆っているか
     var covers: Bool {
@@ -256,7 +258,7 @@ extension Project {
         if t.mode == .synth { return false }
         if t.mode != .items { return ok(t.clip) }
         let own = Set(objects.map(\.id))
-        return t.items.contains { i in !own.contains(i.id) && (ok(i.take.clip) || media.first { $0.id == i.take.media }?.hasVideo == true) }
+        return t.items.contains { i in !own.contains(i.id) && (ok((i.keep?.before ?? i.take).clip) || media.first { $0.id == (i.keep?.before ?? i.take).media }?.hasVideo == true) }
     }
 
     func cues(_ t: Track) -> [Cue] {
@@ -266,7 +268,11 @@ extension Project {
         case .items:
             let own = Set(objects.map(\.id))       // レイヤーに置いた動画は、そちらで映す
             for i in placed(t) where !own.contains(i.item.id) && !i.item.mute && !i.item.isEmpty && i.length > 0 {
-                let k = i.item.take
+                var k = i.item.take, skip = 0.0, pace = 1.0
+                if let v = i.item.keep {
+                    // 声を加工した音は、加工前の映像を、長さの変化に合わせて映す
+                    pace = v.seconds / Swift.max(0.01, v.edit.outLength) * k.speed; skip = k.offset * v.seconds / Swift.max(0.01, v.edit.outLength); k = v.before
+                }
                 guard let r = region(k) else { continue }
                 var from = r.start, low = r.start, high = r.start + r.length, ratio = 1.0, id = r.media
                 if let c = clips.first(where: { $0.id == k.clip }), let f = film(c) {
@@ -274,7 +280,7 @@ extension Project {
                     from = f.start + (r.start - c.start) * ratio; low = from; high = from + r.length * ratio
                 }
                 guard media.first(where: { $0.id == id })?.hasVideo == true else { continue }
-                let at = k.offset * ratio, sp = k.speed * ratio
+                let at = (k.offset + skip * k.speed) * ratio, sp = k.speed * pace * ratio
                 let f = k.reverse ? high - at : from + at
                 out.append(Cue(start: i.start, end: i.start + i.length, note: i.start + i.length, index: 0, media: id, from: f, speed: k.reverse ? -sp : sp, low: low, high: high, loop: i.item.loop))
             }
@@ -354,6 +360,7 @@ struct Stage {
         rows.compactMap { r in
             guard let c = cue(r, t) else { return nil }
             var l = Layer(track: r.id, media: c.media, time: c.source(t), video: r.video)
+            if let o = r.object, o.kind == .cross { l.object = o; l.warp = o.cross.warp((t - c.start) / max(1e-6, c.end - c.start), at: t - c.start); return l }
             (l.flipX, l.flipY) = r.video.flip.at(c.index)
             l.opacity = r.video.opacity
             let m = r.video.motion
@@ -361,6 +368,7 @@ struct Stage {
             if let o = r.object {
                 l.flipX = o.flipX; l.flipY = o.flipY; l.turn += o.turn
                 if o.kind != .movie { l.object = o }
+                if o.kind == .text, o.caption.typing.on { l.reveal = o.caption.typing.reveal(t - c.start, o.caption.letters.count) }
                 if o.leave.on, o.leave.seconds > 0, c.end - t < o.leave.seconds { l.shift(o.leave, o.leave.ease.at(1 - (c.end - t) / o.leave.seconds)) }
                 l.skewX = o.skewX; l.skewY = o.skewY
                 let p = r.pose(t); if !o.keys.isEmpty { l.pose(p) }

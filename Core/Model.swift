@@ -37,6 +37,7 @@ struct Clip: Codable, Hashable, Identifiable {
     var root: Double = 60       // 元の音程（MIDI番号、小数可）
     var edit: VoiceEdit?        // 声の加工。mediaは加工済みの音を指す
     var raw: RawClip?           // 加工前の切り出し
+    var folder: String?         // まとめて入れておくフォルダ
     var vocal: Vocal?           // 声の強さ。まだ測っていなければnil
 }
 
@@ -57,9 +58,7 @@ enum PlayMode: String, Codable, CaseIterable, Identifiable {
 
 struct Effects: Codable, Hashable {
     var kero = Kero()           // 音程の自動補正
-    var lowCut = 20.0           // Hz（20以下で無効）
-    var low = 0.0, mid = 0.0, high = 0.0   // dB
-    var midFreq = 1500.0
+    var eq = EQ()
     var attack = 0.0            // 出だしの強さ（-100〜100%）
     var sustain = 0.0           // 余韻の強さ（-100〜100%）
     var ott = OTT()
@@ -120,6 +119,7 @@ struct Project: Codable, Equatable, Identifiable {
     var clips: [Clip] = []
     var tracks: [Track] = []
     var master = 0.0
+    var eq = EQ()               // マスターのイコライザー
     var ott = OTT()             // マスターのOTT
     var shock = Shock()         // マスターの音圧アップ
     var peak = Peak()           // マスターのリミッター
@@ -165,8 +165,8 @@ struct Project: Codable, Equatable, Identifiable {
     }
 
     var masterFX: MasterFX {
-        get { MasterFX(ott: ott, shock: shock, peak: peak, max: max, order: masterOrder) }
-        set { ott = newValue.ott; shock = newValue.shock; peak = newValue.peak; max = newValue.max; masterOrder = newValue.order }
+        get { MasterFX(eq: eq, ott: ott, shock: shock, peak: peak, max: max, order: masterOrder) }
+        set { eq = newValue.eq; ott = newValue.ott; shock = newValue.shock; peak = newValue.peak; max = newValue.max; masterOrder = newValue.order }
     }
     /// マスター音量。音圧アップの後に掛かる
     var masterGain: Float { Float(pow(10, master / 20)) }

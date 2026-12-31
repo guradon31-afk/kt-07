@@ -49,8 +49,10 @@ struct Sung: Codable, Hashable {
     var hold = false            // 「ー」。母音の途中から鳴らす
     var hand = false            // 手で選び直した
     var weak = false            // 弱い、代用、または音がない
+    var span: Double?           // 並べたときの、もとの文字の長さ（秒）
 }
 struct SingOptions: Equatable {
+    var folder: String?         // 使う素材のフォルダ。nilなら全部
     var rotate = false          // 強い順に使い回す
     var early = true            // 子音を拍より前に出し、母音を拍に合わせる
     var level = true            // 大きさをそろえる
@@ -68,20 +70,29 @@ extension Clip {
 }
 
 extension Track {
-    /// 歌詞を付ける音符。同時に鳴るものは一番高い音だけ
-    var melody: [Int] {
-        var out: [Int] = []
-        for i in notes.indices.sorted(by: { (notes[$0].beat, -notes[$0].pitch) < (notes[$1].beat, -notes[$1].pitch) }) where out.last.map({ notes[i].beat - notes[$0].beat > 0.01 }) ?? true { out.append(i) }
+    /// 歌詞を付ける音符を時刻の順に。同時に鳴るものは、歌詞のある音、なければ一番高い音だけ。only を渡すとその中から選ぶ
+    func melody(_ only: Set<UUID>? = nil) -> [Int] {
+        var out: [Int] = [], head = -Double.infinity
+        for i in notes.indices.filter({ only?.contains(notes[$0].id) ?? true }).sorted(by: { notes[$0].beat < notes[$1].beat }) {
+            if notes[i].beat - head > 0.01 { out.append(i); head = notes[i].beat; continue }
+            let was = notes[out[out.count - 1]], now = notes[i]
+            if (now.lyric != nil ? 1 : 0, now.pitch) > (was.lyric != nil ? 1 : 0, was.pitch) { out[out.count - 1] = i }
+        }
         return out
     }
-    /// 歌詞を頭から1音ずつ割り当てる。「っ」は前の音符に付け、余った分は最後の音符に入れない
+    var melody: [Int] { melody() }
+    /// 歌詞を頭から1音ずつ割り当てる。only を渡すと、その音符だけを書き換える。余った文字の数を返す（負なら音符が余った）
     @discardableResult
-    mutating func setLyrics(_ text: String, stopTakesNote: Bool = false) -> Int {
+    mutating func setLyrics(_ text: String, stopTakesNote: Bool = false, only: Set<UUID>? = nil) -> Int {
         var cells: [String] = []
         for k in Lyric.split(text) { if k == Lyric.stop, !stopTakesNote, let l = cells.last, l != Lyric.rest { cells[cells.count - 1] = l + k } else { cells.append(k) } }
-        let m = melody
-        for i in notes.indices { notes[i].lyric = nil }
-        for (i, c) in zip(m, cells) { notes[i].lyric = c }
+        for i in notes.indices where only?.contains(notes[i].id) ?? true { notes[i].lyric = nil }
+        let m = melody(only)
+        for (i, c) in zip(m, cells) {
+            // 同時に鳴る別の音に付いていた歌詞は外す
+            for k in notes.indices where k != i && abs(notes[k].beat - notes[i].beat) <= 0.01 { notes[k].lyric = nil }
+            notes[i].lyric = c
+        }
         return cells.count - m.count
     }
     /// n 番目の音符から後ろの歌詞を、1つ後ろへずらす（または前へ詰める）
@@ -91,7 +102,12 @@ extension Track {
         if later { l.insert(nil, at: n); l.removeLast() } else { l.remove(at: n); l.append(nil) }
         for (i, v) in zip(m, l) { notes[i].lyric = v }
     }
-    var lyrics: String { melody.compactMap { notes[$0].lyric }.joined() }
+    /// 今の歌詞。間の空いた音符は「・」にして、入れ直しても位置がずれないようにする
+    func lyrics(_ only: Set<UUID>? = nil) -> String {
+        var l = melody(only).map { notes[$0].lyric }
+        while let x = l.last, x == nil { l.removeLast() }
+        return l.map { $0 ?? Lyric.rest }.joined()
+    }
 }
 
 extension Project {
@@ -110,9 +126,9 @@ extension Project {
     static let weakLine = 45.0
     struct Candidate: Identifiable { var clip: Clip; var strength: Double; var far: Int; var id: UUID { clip.id } }
     /// その文字に使える素材。同じ文字の強いものから、次に近い音
-    func candidates(_ kana: String, _ power: [UUID: Double]? = nil) -> [Candidate] {
+    func candidates(_ kana: String, _ power: [UUID: Double]? = nil, folder: String? = nil) -> [Candidate] {
         let power = power ?? strengths()
-        return clips.compactMap { c in c.kana.flatMap { Lyric.distance(kana, $0) }.map { Candidate(clip: c, strength: power[c.id] ?? 0, far: $0) } }
+        return clips.filter { folder == nil || $0.folder == folder }.compactMap { c in c.kana.flatMap { Lyric.distance(kana, $0) }.map { Candidate(clip: c, strength: power[c.id] ?? 0, far: $0) } }
             .sorted { ($0.far, -$0.strength) < ($1.far, -$1.strength) }
     }
 
@@ -162,11 +178,18 @@ extension Project {
         }
         let power = strengths(); var used: [String: Int] = [:], missing: [String] = [], items: [Item] = [], known: [String: [Candidate]] = [:], last: Clip?
         for c in cells {
-            var g = c.g
+            var g = c.g; g.span = c.e - c.s
             let was = old?.items.first { $0.sung?.note == g.note && $0.sung?.part == g.part && $0.sung?.kana == g.kana && $0.sung?.hold == g.hold }
             var pick: Clip?
-            let list = known[g.kana] ?? candidates(g.kana, power); known[g.kana] = list
-            if let w = was, w.sung?.hand == true, let k = clips.first(where: { $0.id == w.take.clip }) { pick = k; g.hand = true; g.weak = false }
+            // 声を手で加工した音は、高さと長さが同じならそのまま使う
+            if let w = was, w.keep != nil, abs((w.sung?.pitch ?? 0) - g.pitch) < 0.01, abs((w.sung?.span ?? seconds(w.beat + w.length) - seconds(w.beat) - w.snapOffset) - (c.e - c.s)) < 0.03 {
+                var i = w; i.beat = beat(Swift.max(0, c.s - w.snapOffset)); i.length = beat(seconds(i.beat) + seconds(w.beat + w.length) - seconds(w.beat)) - i.beat
+                if !g.hold { last = clips.first { $0.id == w.keep!.before.clip } }
+                if let p = items.indices.last, seconds(items[p].beat + items[p].length) > seconds(i.beat) + 0.015 { items[p].length = Swift.max(0.001, beat(seconds(i.beat) + 0.015) - items[p].beat) }
+                i.sung?.span = g.span; items.append(i); continue
+            }
+            let list = known[g.kana] ?? candidates(g.kana, power, folder: o.folder); known[g.kana] = list
+            if let w = was, w.sung?.hand == true, let k = clips.first(where: { $0.id == (w.keep?.before ?? w.take).clip }) { pick = k; g.hand = true; g.weak = false }
             else if g.hold, let l = last { pick = l; g.weak = (power[l.id] ?? 0) < Self.weakLine }
             else {
                 let same = list.filter { $0.far == 0 }

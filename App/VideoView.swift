@@ -28,10 +28,10 @@ final class Projector {
             let last = past
             guard let s = try? await Task.detachedValue({ Stage(p, last: last) }), !Task.isCancelled else { return }
             past = (p, s)
-            if reel == nil || media != p.media || made != proxies || rate != p.video.fps {
+            if reel == nil || media != p.shownMedia || made != proxies || rate != p.video.fps {
                 let r = rate == p.video.fps ? reel ?? make(p.video.fps) : make(p.video.fps)
-                await r.open(p.media, in: dir, proxy: true)
-                reel = r; media = p.media; made = proxies; rate = p.video.fps
+                await r.open(p.shownMedia, in: dir, proxy: true)
+                reel = r; media = p.shownMedia; made = proxies; rate = p.video.fps
             }
             stage = s; shown = -1
         }
@@ -114,7 +114,7 @@ struct VideoView: View {
     private var film: [Track] { editor.project.tracks.filter { editor.project.hasFilm($0) } }
 
     /// 選んだものが消えたら、数字の画面も閉じて一覧に戻す
-    private var padded: Bool { pad && mode == 0 && editor.object(picked) != nil }
+    private var padded: Bool { pad && mode == 0 && editor.object(picked).map { $0.kind != .cross } == true }
 
     var body: some View {
         let s = editor.project.video
@@ -182,7 +182,7 @@ struct VideoView: View {
             Menu("追加", systemImage: "plus.circle.fill") {
                 Button("写真から動画・画像", systemImage: "photo") { mode = 0; photos = true }
                 Button("ファイルから動画・画像", systemImage: "folder") { mode = 0; files = true }
-                let old = editor.project.media.filter { $0.hasVideo || $0.still }
+                let old = editor.project.media.filter { ($0.hasVideo || $0.still) && !$0.made }
                 if !old.isEmpty { Menu("読み込み済みから", systemImage: "tray.full") { ForEach(old) { m in Button(m.name, systemImage: m.still ? "photo" : "film") { mode = 0; Task { picked = await editor.put(m) } } } } }
                 Button("文字", systemImage: "textformat") {
                     mode = 0
@@ -196,7 +196,16 @@ struct VideoView: View {
                     o.video.flip = .none; o.video.h = 0.4; o.video.w = 0.4 * Double(s.height) / Double(s.width); o.video.x = (1 - o.video.w) / 2; o.video.y = 0.3
                     picked = editor.put(o, seconds: 3)
                 }
+                Menu("トランジション", systemImage: "arrow.right.and.line.vertical.and.arrow.left") {
+                    ForEach(Cross.Kind.allCases) { k in Button(k.label) { mode = 0; picked = editor.putCross(k) } }
+                }
             }
+            Menu("範囲", systemImage: "arrow.left.and.right.square") {
+                Button("始まりを赤い線に", systemImage: "arrow.right.to.line") { editor.markRange(start: true) }
+                Button("終わりを赤い線に", systemImage: "arrow.left.to.line") { editor.markRange(start: false) }
+                if let o = editor.object(picked) { Button("選んだものの長さにする", systemImage: "arrow.left.and.right") { editor.setRange(o.beat...(o.beat + o.length)) } }
+                if editor.range != nil { Button("範囲を解除", systemImage: "xmark") { editor.setRange(nil) } }
+            }.foregroundStyle(editor.range == nil ? Color.accentColor : Color.orange)
             if editor.proxying { HStack(spacing: 4) { ProgressView().controlSize(.mini); Text("軽い映像を準備中").font(.caption2).foregroundStyle(.secondary) } }
             Spacer()
             Menu("コマを保存", systemImage: "camera") {
@@ -212,22 +221,22 @@ struct VideoView: View {
         Task { do { shot = try await Task.detachedValue { try await Drawing.snapshot(p, d, at: t, png: png) } } catch { editor.message = error.localizedDescription } }
     }
     private var tools: some View {
-        let o = editor.object(picked)
+        let o = editor.object(picked), cross = o?.kind == .cross
         return HStack(spacing: 15) {
             Button { pad.toggle() } label: {
                 Label(pad ? "一覧に戻る" : "数字で動かす", systemImage: pad ? "checkmark" : "move.3d").labelStyle(.titleAndIcon).font(.caption.bold()).lineLimit(1).fixedSize()
                     .padding(.horizontal, 9).padding(.vertical, 6).background(Color.accentColor.opacity(0.25), in: .capsule)
-            }.disabled(o == nil)
+            }.disabled(o == nil || cross)
             Group {
             Button("設定", systemImage: "slider.horizontal.3") { if let o { detail = Pick(id: o.id, track: false) } }
-            Menu("キーを追加", systemImage: "diamond.fill") { ForEach(Part.each) { q in Button(q.label) { if let o { editor.pose(o.id, q) } } } }
+            Menu("キーを追加", systemImage: "diamond.fill") { ForEach(Part.each) { q in Button(q.label) { if let o { editor.pose(o.id, q) } } } }.disabled(cross)
             Button("分割", systemImage: "scissors") {
                 guard let o else { return }
                 let b = editor.project.beat(editor.player.seconds)
                 guard let (l, r) = editor.project.split(o, at: b) else { editor.message = "赤い線を、選んだものの上に置いてください"; return }
                 editor.edit { p in if let i = p.objects.firstIndex(where: { $0.id == o.id }) { p.objects[i] = l; p.objects.append(r) } }
                 picked = r.id
-            }
+            }.disabled(cross)
             Button("複製", systemImage: "plus.square.on.square") {
                 guard var n = o else { return }
                 n.id = UUID(); n.beat += n.length; n.layer = editor.project.objects.contains { $0.layer == n.layer && $0.beat < n.beat + n.length - 1e-6 && $0.beat + $0.length > n.beat + 1e-6 } ? editor.project.freeLayer(n.beat, n.beat + n.length) : n.layer
@@ -290,7 +299,7 @@ struct VideoView: View {
             .background(Color(white: away ? 0.1 : 0))
             .clipped()
             .overlay(alignment: .topLeading) {
-                if mode == 0, editor.object(picked) != nil {
+                if mode == 0, let o = editor.object(picked), o.kind != .cross {
                     Button { withAnimation(.easeOut(duration: 0.2)) { far.toggle() } } label: {
                         Image(systemName: far ? "plus.magnifyingglass" : "minus.magnifyingglass").frame(width: 36, height: 36).background(.black.opacity(0.55), in: .rect(cornerRadius: 8))
                     }.padding(6).accessibilityLabel(far ? "元の大きさで見る" : "画面の外まで見る")
@@ -300,7 +309,7 @@ struct VideoView: View {
     }
     /// プレビューの表示倍率。引いて見ると、画面の外にはみ出した枠や道も見える
     private var near: CGFloat { away ? 0.5 : 1 }
-    private var away: Bool { far && mode == 0 && editor.object(picked) != nil }
+    private var away: Bool { far && mode == 0 && editor.object(picked).map { $0.kind != .cross } == true }
 
     /// キーの間を中心が通る道と、キーごとの場所。丸はなぞって動かせる
     @ViewBuilder private func route(_ size: CGSize) -> some View {
@@ -353,6 +362,7 @@ struct VideoView: View {
             .frame(width: max(2, w), height: max(2, h)).position(c).allowsHitTesting(false)
     }
     private var shape: TrackVideo? {
+        if mode == 0, editor.object(picked)?.kind == .cross { return nil }
         if mode == 0 { return editor.object(picked).map { $0.shown(editor.project.beat(editor.player.seconds) - $0.beat) } }
         guard let t = editor.track(picked), editor.project.hasFilm(t) else { return nil }
         return t.video
@@ -486,6 +496,11 @@ private struct LayerTimeline: View {
                     c.stroke(Path { q in q.move(to: CGPoint(x: b * scale, y: 0)); q.addLine(to: CGPoint(x: b * scale, y: size.height)) }, with: .color(.white.opacity(0.18)))
                     c.draw(Text("\(i + 1)").font(.caption2).foregroundStyle(.secondary), at: CGPoint(x: b * scale + 4, y: 12), anchor: .leading)
                 }
+                if let r = editor.range {
+                    let a = CGFloat(r.lowerBound * scale), b = CGFloat(r.upperBound * scale)
+                    c.fill(Path(CGRect(x: a, y: 0, width: b - a, height: size.height)), with: .color(.orange.opacity(0.12)))
+                    c.fill(Path(CGRect(x: a, y: 0, width: b - a, height: 24)), with: .color(.orange.opacity(0.35)))
+                }
             }
             .contentShape(Rectangle())
             .onTapGesture { q in picked = nil; scrub(Double(q.x)) }
@@ -517,14 +532,15 @@ private struct LayerTimeline: View {
         return HStack(spacing: 0) { ForEach(0..<count, id: \.self) { k in Color.clear.frame(width: max(0, min(wide, w - Double(k) * wide)), height: 1).id("p\(k)") } }.allowsHitTesting(false)
     }
 
-    private func color(_ k: ObjectKind) -> Color { switch k { case .movie: return .blue; case .image: return .green; case .text: return .orange; case .shape: return .purple } }
-    private func icon(_ k: ObjectKind) -> String { switch k { case .movie: return "film"; case .image: return "photo"; case .text: return "textformat"; case .shape: return "square.on.circle" } }
+    private func color(_ k: ObjectKind) -> Color { switch k { case .movie: return .blue; case .image: return .green; case .text: return .orange; case .shape: return .purple; case .cross: return .pink } }
+    private func icon(_ k: ObjectKind) -> String { switch k { case .movie: return "film"; case .image: return "photo"; case .text: return "textformat"; case .shape: return "square.on.circle"; case .cross: return "arrow.right.and.line.vertical.and.arrow.left" } }
     private func near(_ b: Double) -> Double { grid > 0 ? (b / grid).rounded() * grid : b }
 
     @ViewBuilder private func block(_ o: VisualObject) -> some View {
         let on = picked == o.id, w = max(10, o.length * scale)
         let body = RoundedRectangle(cornerRadius: 6).fill(color(o.kind).opacity(o.hidden ? 0.2 : 0.55))
             .overlay { if o.kind == .movie, let m = o.media, let k = editor.peaks[m] { WaveStrip(peaks: k, width: w, offset: o.offset, span: (editor.project.seconds(o.beat + o.length) - editor.project.seconds(o.beat)) * o.speed, total: editor.project.media.first { $0.id == m }?.duration ?? 0, reverse: o.reverse, loop: o.loop, dim: !o.sound).equatable() } }
+            .overlay(alignment: .leading) { if o.kind == .cross { Rectangle().fill(.white).frame(width: 2).offset(x: o.cross.cut * w - 1) } }
             .overlay(alignment: .bottomLeading) { ForEach(o.keys) { k in Image(systemName: "diamond.fill").font(.system(size: 9)).foregroundStyle(.yellow).offset(x: k.at * scale - 5, y: -1) } }
             .overlay(alignment: .leading) { Label(o.kind == .text ? o.caption.text : o.name, systemImage: icon(o.kind)).font(.caption2).lineLimit(1).padding(.leading, on ? 18 : 6) }
             .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(on ? Color.yellow : Color.white.opacity(0.3), lineWidth: on ? 2 : 1) }
@@ -612,12 +628,15 @@ struct ObjectSheet: View {
                 case .shape: Section("図形") { Picker("形", selection: bind(\.figure)) { ForEach(Figure.allCases) { Text($0.label).tag($0) } }.pickerStyle(.segmented); ColorPicker("色", selection: paint(\.color), supportsOpacity: false) }
                 case .movie: film(o)
                 case .image: EmptyView()
+                case .cross: CrossSection(editor: editor, id: id)
                 }
-                place(o)
-                MotionSection(title: "出だしの動き", note: "現れた瞬間はこの状態で、決めた時間をかけて元の位置に戻ります", motion: bind(\.video.motion))
-                KeySection(editor: editor, id: id)
-                LookSection(look: bind(\.video.look))
-                MotionSection(title: "消えるときの動き", note: "終わりの手前から、決めた時間をかけてこの状態になって消えます", motion: bind(\.leave))
+                if o.kind != .cross {
+                    place(o)
+                    MotionSection(title: "出だしの動き", note: "現れた瞬間はこの状態で、決めた時間をかけて元の位置に戻ります", motion: bind(\.video.motion))
+                    KeySection(editor: editor, id: id)
+                    LookSection(look: bind(\.video.look))
+                    MotionSection(title: "消えるときの動き", note: "終わりの手前から、決めた時間をかけてこの状態になって消えます", motion: bind(\.leave))
+                }
                 Section {
                     Toggle("隠す", isOn: bind(\.hidden))
                     Button("削除", role: .destructive) { dismiss(); editor.edit { $0.objects.removeAll { $0.id == id } } }
@@ -627,16 +646,70 @@ struct ObjectSheet: View {
             .toolbar { Button("完了") { dismiss() } }
         }
     }
-    private var words: some View {
+    private var pace: some View {
+        Menu("拍に合わせる") {
+            ForEach([(0.125, "1/8拍"), (0.25, "1/4拍"), (1.0 / 3, "1/3拍"), (0.5, "1/2拍"), (1, "1拍")], id: \.0) { b, name in
+                Button("1文字を\(name)ごとに") { let p = editor.project; editor.editObject(id) { $0.caption.typing.each = p.seconds($0.beat + b) - p.seconds($0.beat) } }
+            }
+            Button("最後の文字が終わりで出きるように") {
+                let p = editor.project
+                editor.editObject(id) { o in
+                    let n = o.caption.letters.count; guard n > 1 else { return }
+                    let one = o.caption.typing.total(1), long = p.seconds(o.beat + o.length) - p.seconds(o.beat)
+                    o.caption.typing.each = max(0.005, (long - one) / Double(n - 1))
+                }
+            }
+        }
+    }
+    @ViewBuilder private var words: some View {
         Section("文字") {
             TextField("文字", text: bind(\.caption.text), axis: .vertical).lineLimit(1...6)
-            Picker("書体", selection: bind(\.caption.face)) { ForEach(Typeface.allCases) { Text($0.label).tag($0) } }
+            let c = (editor.object(id) ?? VisualObject()).caption
+            NavigationLink {
+                FontPicker(now: { (editor.object(id) ?? VisualObject()).caption }) { face, font in editor.editObject(id) { $0.caption.face = face; $0.caption.font = font } }
+            } label: { LabeledContent("書体", value: c.font.map { FontShelf.label($0) } ?? c.face.label) }
+            if let f = c.font {
+                if UIFont(name: f, size: 20) == nil { Text("このフォントは今入っていないので、\(c.face.label)で表示しています").font(.caption).foregroundStyle(.orange) }
+                else { let lack = FontShelf.missing(c.text, in: f); if !lack.isEmpty { Text("このフォントに入っていない文字：\(String(lack.prefix(20)))（別の書体で表示されます）").font(.caption).foregroundStyle(.orange) } }
+            }
+            Toggle("縦書き", isOn: Binding(get: { c.tall }, set: { v in editor.editObject(id) { $0.caption.tall = v; if v, $0.caption.lineup == .center { $0.caption.lineup = .left } else if !v, $0.caption.lineup == .left { $0.caption.lineup = .center } } }))
+            Picker("そろえ方", selection: bind(\.caption.lineup)) {
+                ForEach(Lineup.allCases) { if c.tall { Text($0 == .left ? "上" : $0 == .center ? "中央" : "下").tag($0) } else { Image(systemName: $0.icon).tag($0) } }
+            }.pickerStyle(.segmented)
             Knob(title: "大きさ", value: bind(\.caption.size), range: 0.02...0.8, format: "%.3f")
             Knob(title: "字の間隔", value: bind(\.caption.spacing), range: -0.2...1, format: "%.2f")
+            Knob(title: "行の間", value: bind(\.caption.leading), range: 0...2, format: "%.2f")
             ColorPicker("文字の色", selection: paint(\.caption.color), supportsOpacity: false)
+        }
+        let c = (editor.object(id) ?? VisualObject()).caption
+        Section("縁") {
             ColorPicker("縁の色", selection: paint(\.caption.edge), supportsOpacity: false)
             Knob(title: "縁の太さ", value: bind(\.caption.width), range: 0...0.4, format: "%.2f")
+            Toggle("外側にもう1本", isOn: bind(\.caption.rim.on))
+            if c.rim.on {
+                ColorPicker("外側の縁の色", selection: paint(\.caption.rim.color), supportsOpacity: false)
+                Knob(title: "外側の縁の太さ", value: bind(\.caption.rim.width), range: 0...0.4, format: "%.2f")
+            }
         }
+        Section("影") {
+            Toggle("影をつける", isOn: bind(\.caption.shade.on))
+            if c.shade.on {
+                ColorPicker("影の色", selection: paint(\.caption.shade.color), supportsOpacity: false)
+                Knob(title: "影の濃さ", value: bind(\.caption.shade.opacity), range: 0...1, format: "%.2f")
+                Knob(title: "影の横のずれ", value: bind(\.caption.shade.x), range: -0.5...0.5, format: "%.2f")
+                Knob(title: "影の縦のずれ", value: bind(\.caption.shade.y), range: -0.5...0.5, format: "%.2f")
+                Knob(title: "影のぼかし", value: bind(\.caption.shade.blur), range: 0...0.5, format: "%.2f")
+            }
+        }
+        Section {
+            Toggle("1文字ずつ出す", isOn: bind(\.caption.typing.on))
+            if c.typing.on {
+                Picker("出し方", selection: bind(\.caption.typing.style)) { ForEach(Typing.Style.allCases) { Text($0.label).tag($0) } }
+                Knob(title: "次の文字まで（秒）", value: bind(\.caption.typing.each), range: 0.005...1, format: "%.3f")
+                if c.typing.style != .cut { Knob(title: "1文字が出きるまで（秒）", value: bind(\.caption.typing.fade), range: 0.02...1, format: "%.2f") }
+                pace
+            }
+        } footer: { if c.typing.on { Text(String(format: "全部出るまで %.2f秒（%d文字）", c.typing.total(c.letters.count), c.letters.count)) } }
     }
     private func film(_ o: VisualObject) -> some View {
         let m = editor.project.media.first { $0.id == o.media }
@@ -649,7 +722,7 @@ struct ObjectSheet: View {
                 Toggle("動画の音も鳴らす", isOn: bind(\.sound))
                 if o.sound {
                     Knob(title: "音量（dB）", value: bind(\.volume), range: -40...12)
-                    NavigationLink { EffectsSheet(fx: Binding(get: { editor.item(id)?.fx ?? Effects() }, set: { v in editor.editItems([id]) { $0.fx = v } })).navigationTitle("音のエフェクト") } label: { LabeledContent("音のエフェクト（FX）", value: editor.item(id)?.fx?.active == true ? "使用中" : "なし") }
+                    NavigationLink { EffectsSheet(fx: Binding(get: { editor.item(id)?.fx ?? Effects() }, set: { v in editor.editItems([id]) { $0.fx = v } }), scope: editor.project.tracks.first { $0.items.contains { $0.id == id } }.map { EQScope(editor: editor, track: $0.id) }).navigationTitle("音のエフェクト") } label: { LabeledContent("音のエフェクト（FX）", value: editor.item(id)?.fx?.active == true ? "使用中" : "なし") }
                     Text("この音は「配置」画面の「映像レイヤー\(o.layer)の音」にも出ていて、どちらで動かしても連動します").font(.caption).foregroundStyle(.secondary)
                 }
             }
@@ -684,6 +757,46 @@ struct ObjectSheet: View {
                 Knob(title: "上下の位置", value: bind(\.video.panY), range: -1...1, format: "%.2f")
             }
         }
+    }
+}
+
+/// 場面の切り替えの設定
+private struct CrossSection: View {
+    let editor: Editor
+    let id: UUID
+    private func bind<T>(_ k: WritableKeyPath<Cross, T>) -> Binding<T> {
+        Binding(get: { (editor.object(id)?.cross ?? Cross())[keyPath: k] }, set: { v in editor.editObject(id) { $0.cross[keyPath: k] = v; $0.name = $0.cross.kind.label } })
+    }
+    private var length: Binding<Double> {
+        Binding(get: { editor.object(id).map { o in editor.project.seconds(o.beat + o.length) - editor.project.seconds(o.beat) } ?? 1 }, set: { v in
+            // 切り替わる瞬間を動かさずに、長さを変える
+            let p = editor.project; guard let o = editor.object(id) else { return }
+            let a = p.seconds(o.beat), at = a + (p.seconds(o.beat + o.length) - a) * o.cross.cut
+            let s = p.beat(max(0, at - v * o.cross.cut)), e = p.beat(at + v * (1 - o.cross.cut))
+            editor.editObject(id) { $0.beat = s; $0.length = max(0.05, e - s) }
+        })
+    }
+    var body: some View {
+        let c = editor.object(id)?.cross ?? Cross()
+        Section {
+            Picker("種類", selection: bind(\.kind)) { ForEach(Cross.Kind.allCases) { Text($0.label).tag($0) } }
+            Knob(title: "長さ（秒）", value: length, range: 0.1...6, format: "%.2f")
+            Knob(title: "強さ", value: bind(\.power), range: 0.1...3, format: "%.2f")
+            Knob(title: c.kind == .glitch ? "色ずれ" : "ブラー", value: bind(\.blur), range: 0...3, format: "%.2f")
+            if c.kind != .glitch {
+                Knob(title: "切り替わった直後の暗さ", value: bind(\.dim), range: 0...3, format: "%.2f")
+                Toggle("向きを逆にする", isOn: bind(\.back))
+            }
+        } header: { Text("トランジション") } footer: { Text(c.kind.note) }
+        Section {
+            Button("切り替わる位置を、一番近い映像の切れ目に合わせる", systemImage: "scope") { editor.snapCross(id) }
+            Knob(title: "切り替わる位置（0〜1）", value: bind(\.cut), range: 0.05...0.95, format: "%.2f")
+            if c.kind != .glitch {
+                Knob(title: "中心の横", value: bind(\.x), range: 0...1, format: "%.2f")
+                Knob(title: "中心の縦", value: bind(\.y), range: 0...1, format: "%.2f")
+            }
+            Stepper("レイヤー：\(editor.object(id)?.layer ?? 1)", value: Binding(get: { editor.object(id)?.layer ?? 1 }, set: { v in editor.editObject(id) { $0.layer = v } }), in: 1...100)
+        } footer: { Text("白い線が切り替わる瞬間です。これより下のレイヤーと、トラックの映像にまとめてかかります。上のレイヤーにはかかりません") }
     }
 }
 
@@ -914,6 +1027,7 @@ struct FilmSheet: View {
     let editor: Editor
     @Environment(\.dismiss) private var dismiss
     private let work = Filmer.shared
+    @State private var part = true
     private static let sizes = [(1920, 1080), (1280, 720), (1440, 1080), (960, 720), (1080, 1920), (1080, 1080), (2560, 1440)]
     private func bind<T>(_ k: WritableKeyPath<VideoSettings, T>) -> Binding<T> {
         Binding(get: { editor.project.video[keyPath: k] }, set: { v in editor.edit { $0.video[keyPath: k] = v } })
@@ -931,8 +1045,9 @@ struct FilmSheet: View {
                     press(s)
                     Section {
                         QuietToggle()
-                        Button("MP4を書き出す") { work.start(editor) }.frame(maxWidth: .infinity).disabled(editor.project.objects.isEmpty && !editor.project.tracks.contains { editor.project.hasFilm($0) })
-                    } footer: { Text("この画面を閉じても、ほかのアプリに切り替えても続きます") }
+                        if editor.range != nil { Picker("書き出すところ", selection: $part) { Text("全部").tag(false); Text("選んだ範囲（\(editor.rangeText)）").tag(true) } }
+                        Button(part && editor.range != nil ? "範囲だけをMP4に書き出す" : "MP4を書き出す") { work.start(editor, range: part ? editor.range : nil) }.frame(maxWidth: .infinity).disabled(editor.project.objects.isEmpty && !editor.project.tracks.contains { editor.project.hasFilm($0) })
+                    } footer: { Text("この画面を閉じても、ほかのアプリに切り替えても続きます。一部だけ書き出すときは、映像画面の「範囲」か、配置画面の目盛りで範囲を決めてください") }
                 }
             }
             .navigationTitle("動画の設定・書き出し").navigationBarTitleDisplayMode(.inline)

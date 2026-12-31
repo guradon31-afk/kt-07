@@ -1,24 +1,10 @@
 import Foundation
 
-enum ObjectKind: String, Codable, CaseIterable { case movie, image, text, shape }
+enum ObjectKind: String, Codable, CaseIterable { case movie, image, text, shape, cross }
 enum Figure: String, Codable, CaseIterable, Identifiable {
     case square, round
     var id: String { rawValue }
     var label: String { self == .square ? "四角" : "丸" }
-}
-enum Typeface: String, Codable, CaseIterable, Identifiable {
-    case gothic, bold, rounded, serif
-    var id: String { rawValue }
-    var label: String { switch self { case .gothic: return "ゴシック"; case .bold: return "極太ゴシック"; case .rounded: return "丸ゴシック"; case .serif: return "明朝" } }
-}
-struct Paint: Codable, Hashable { var r = 1.0, g = 1.0, b = 1.0 }
-struct Caption: Codable, Hashable {
-    var text = "テキスト"
-    var face = Typeface.bold
-    var size = 0.12                 // 画面の高さに対する文字の大きさ
-    var color = Paint(), edge = Paint(r: 0, g: 0, b: 0)
-    var width = 0.12                // 縁の太さ（文字の大きさに対する割合）
-    var spacing = 0.0
 }
 /// 始まりから終わりまでかけて変わる量
 struct Travel: Codable, Equatable {
@@ -48,6 +34,7 @@ struct VisualObject: Codable, Equatable, Identifiable {
     var keys: [KeyFrame] = []       // 時刻の順
     var caption = Caption()
     var figure = Figure.square, color = Paint()
+    var cross = Cross()             // 場面の切り替え
 }
 
 extension Project {
@@ -73,6 +60,7 @@ extension Project {
         l.length = b - o.beat; r.id = UUID(); r.beat = b; r.length = o.beat + o.length - b
         r.offset += (seconds(b) - seconds(o.beat)) * o.speed
         l.leave.on = false; r.video.motion.on = false
+        r.caption.typing.skip += seconds(b) - seconds(o.beat)       // 1文字ずつ出している途中なら、続きから
         if !o.keys.isEmpty {
             l.keys = []; r.keys = []
             for p in Part.allCases where o.has(p) {

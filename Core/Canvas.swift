@@ -55,6 +55,7 @@ final class Still {
     func draw(_ layers: [Layer], threads: Int = 4, find: (Layer) -> (Still, Double, Double)?) {
         let cw = Double(w), ch = Double(h)
         for l in layers {
+            if let k = l.warp { bend(k, threads: threads); continue }
             guard let (p, sw, sh) = find(l), let g = l.place(sw, sh, cw, ch) else { continue }
             let kx = Double(p.w) / sw, ky = Double(p.h) / sh, look = l.video.look
             // 画面1画素が、手元の映像の何画素にあたるか

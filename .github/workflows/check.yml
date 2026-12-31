@@ -10,17 +10,14 @@ permissions:
 jobs:
   run:
     runs-on: ${{ inputs.os }}
-    timeout-minutes: 40
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - run: |
-          X=$(ls -d /Applications/Xcode_26*.app | grep -vi beta | sort -V | tail -1)
-          sudo xcode-select -s "$X"; xcodebuild -version
-      - run: bash Encode/build.sh
-      - run: brew install xcodegen && xcodegen generate
-      - run: |
-          xcodebuild -project Kite.xcodeproj -scheme Kite -configuration Release -destination 'generic/platform=iOS' -archivePath out/k.xcarchive \
-            PRODUCT_BUNDLE_IDENTIFIER=com.guradon31.kt07 CURRENT_PROJECT_VERSION=156 CODE_SIGNING_ALLOWED=NO archive > log.txt 2>&1 || { tail -30 log.txt; exit 1; }
-          D=out/k.xcarchive/dSYMs/Kite.app.dSYM/Contents/Resources/DWARF/Kite
-          dwarfdump --uuid $D
-          for o in 68360 67936 64520 591996 1767936 409417 777585; do echo "$o: $(atos -i -arch arm64 -o $D -l 0x100000000 $(printf '0x%x' $((0x100000000 + o))) | tr '\n' '|')"; done
+          mkdir f && cd f
+          curl -sfLO https://raw.githubusercontent.com/google/fonts/main/ofl/delagothicone/DelaGothicOne-Regular.ttf
+          curl -sfLO https://raw.githubusercontent.com/google/fonts/main/ofl/yujimai/YujiMai-Regular.ttf
+          cd .. && zip -r f.zip f && ls -la f
+          S=$(xcrun --sdk macosx --show-sdk-path)
+          swiftc -swift-version 5 -O -target $(uname -m)-apple-ios18.0-macabi -sdk $S -Fsystem $S/System/iOSSupport/System/Library/Frameworks -I $S/System/iOSSupport/usr/lib/swift -L $S/System/iOSSupport/usr/lib/swift \
+            Core/Caption.swift Core/Zip.swift Core/Away.swift App/Fonts.swift App/Lettering.swift T/main.swift -o t 2>&1 | grep -E "error|warning: var" ; ./t $PWD/f.zip

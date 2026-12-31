@@ -35,6 +35,14 @@ struct BeatGrid: Equatable, Codable {
         beats = (0..<max(2, Int(seconds / step) + 2)).map { first + Double($0) * step }
     }
 
+    /// プロジェクトの拍をそのまま使う。t=0 はタイムラインの start 秒
+    init(_ p: Project, start: Double, seconds: Double) {
+        let a = Int(p.beat(max(0, start)).rounded(.down)), b = max(a + 2, Int(p.beat(max(0, start) + seconds).rounded(.up)) + 1)
+        beats = (a...b).map { p.seconds(Double($0)) - start }
+        steady = p.tempo.count == 1; bpm = p.tempo.last { $0.beat <= Double(a) }?.bpm ?? p.tempo[0].bpm
+        perBar = max(1, p.meter.first?.num ?? 4); origin = beats[0]
+    }
+
     private static func peaks(_ x: [Float]) -> [Double] {
         var out: [Double] = [], c = 0.0, last = -10.0
         for i in x.indices where x[i] > 0 && x[max(0, i - 3)...min(x.count - 1, i + 3)].allSatisfy({ $0 <= x[i] }) {
@@ -122,11 +130,12 @@ struct BeatGrid: Equatable, Codable {
     }
     mutating func nudge(_ n: Int) { phase = ((phase + n) % perBar + perBar) % perBar }
 
-    /// 音の出だしが拍のどこに集まるかを調べ、全体の遅れと細かさを決める
-    mutating func measure(_ notes: [Heard]) {
+    /// 音の出だしが拍のどこに集まるかを調べ、全体の遅れと細かさを決める。拍と合っていれば true
+    @discardableResult
+    mutating func measure(_ notes: [Heard]) -> Bool {
         let at = Set(notes.map { ($0.start * 1000).rounded() }).map { $0 / 1000 }.filter { $0 >= beats[0] && $0 <= beats.last! }
         delay = 0; division = 4
-        guard at.count >= 40 else { return }
+        guard at.count >= 40 else { return false }
         let period = 60 / bpm
         var best = (0.0, 0.0, 0)
         for s in [1, 2, 3, 4, 6, 8, 12, 16] where period / Double(2 * s) >= 0.04 {
@@ -135,9 +144,10 @@ struct BeatGrid: Equatable, Codable {
             let r = sqrt(x * x + y * y) / Double(at.count)
             if r > best.0 { best = (r, atan2(y, x) / (2 * .pi * Double(s)) * period, s) }
         }
-        guard best.0 >= 0.5 else { return }
+        guard best.0 >= 0.5 else { return false }
         if abs(best.1) <= 0.04 { delay = best.1 }
         division = [1: 4, 2: 4, 3: 6, 4: 4, 6: 6, 8: 8, 12: 12, 16: 8][best.2] ?? 4
+        return true
     }
 }
 
@@ -158,11 +168,15 @@ func drumKind(_ p: Int) -> String {
 
 /// 聞き取った音を、楽器ごとの音符にする。snap は1拍の分割数（0ならずれを残す）
 func score(_ heard: [Heard], _ g: BeatGrid, snap: Int, splitDrums: Bool) -> MidiSong {
+    score(heard, delay: g.delay, snap: snap, splitDrums: splitDrums, tempo: g.tempo, meter: [MeterEvent(beat: 0, num: g.perBar, den: 4)]) { g.position($0) }
+}
+/// at は、曲の中の秒から拍を求める式
+func score(_ heard: [Heard], delay: Double, snap: Int, splitDrums: Bool, tempo: [TempoEvent], meter: [MeterEvent], at: (Double) -> Double) -> MidiSong {
     var groups: [String: MidiPart] = [:]
     for h in heard {
         let drum = h.program == 128
         let name = drum ? (splitDrums ? drumKind(h.pitch) : "ドラム") : Voicing.name(h.program)
-        var a = max(0, g.position(h.start - g.delay)), b = drum ? a + 0.25 : max(a, g.position(h.end - g.delay))
+        var a = max(0, at(h.start - delay)), b = drum ? a + 0.25 : max(a, at(h.end - delay))
         if snap > 0 {
             let s = Double(snap); a = (a * s).rounded() / s; b = max(a + 1 / s, (b * s).rounded() / s)
         } else { b = max(b, a + 0.05) }
@@ -181,5 +195,5 @@ func score(_ heard: [Heard], _ g: BeatGrid, snap: Int, splitDrums: Bool) -> Midi
         return p
     }
     return MidiSong(parts: parts.sorted { (($0.isDrum ? 1 : 0), -$0.notes.count, $0.name) < (($1.isDrum ? 1 : 0), -$1.notes.count, $1.name) },
-                    tempo: g.tempo, meter: [MeterEvent(beat: 0, num: g.perBar, den: 4)])
+                    tempo: tempo, meter: meter)
 }

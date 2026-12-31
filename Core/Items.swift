@@ -172,6 +172,7 @@ struct Item: Codable, Hashable, Identifiable {
     var volume = 0.0
     var fx: Effects?            // このアイテムだけの効果
     var sung: Sung?             // 歌詞から並べたもの
+    var voice: VoiceKeep?       // 声を加工した控え
 
     var take: Take {
         get { takes[min(max(0, active), takes.count - 1)] }
@@ -600,6 +601,8 @@ func decodeProject(_ data: Data) throws -> Project {
     guard var p = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
     p.merge(try object(Project(name: ""))) { a, _ in a }
     p["video"] = deep(p["video"], try object(VideoSettings()))
+    /// 前の版のイコライザーの値を、点の形に直す
+    func modern(_ fx: [String: Any]) throws -> [String: Any] { var f = fx; if f["eq"] == nil, let e = EQ(old: f) { f["eq"] = try object(e) }; return f }
     let fxBase = try object(Effects()), videoBase = try object(TrackVideo())
     let synthBase = try object(Synth())
     let sendBase = try object(Send(to: UUID()))
@@ -608,16 +611,16 @@ func decodeProject(_ data: Data) throws -> Project {
     let objectBase = try object(VisualObject()), keyBase = try object(KeyFrame())
     let placedObjects = p["objects"] as? [[String: Any]] ?? []
     p["objects"] = placedObjects.map { (o: [String: Any]) -> [String: Any] in deep(o, objectBase).merging(["keys": (o["keys"] as? [[String: Any]] ?? []).map { (k: [String: Any]) -> [String: Any] in deep(k, keyBase) }]) { _, b in b } }
-    p["tracks"] = fill(p["tracks"], try object(Track(name: ""))).map { t -> [String: Any] in
+    p["tracks"] = try fill(p["tracks"], try object(Track(name: ""))).map { t -> [String: Any] in
         var t = t
         if var fx = t["fx"] as? [String: Any] {
             // 前の版の「音圧アップを先に」を、順番の設定に置き換える
             if fx["order"] == nil, fx["loudFirst"] as? Bool == true { fx["order"] = FX.voice.map(\.rawValue) }
-            t["fx"] = deep(fx, fxBase)
+            t["fx"] = deep(try modern(fx), fxBase)
         }
         t["synth"] = deep(t["synth"], synthBase); t["sends"] = fill(t["sends"], sendBase); t["video"] = deep(t["video"], videoBase)
-        t["items"] = fill(t["items"], itemBase).map { i -> [String: Any] in
-            var i = i; i["takes"] = fill(i["takes"], takeBase); if let f = i["fx"] as? [String: Any] { i["fx"] = deep(f, fxBase) }; return i
+        t["items"] = try fill(t["items"], itemBase).map { i -> [String: Any] in
+            var i = i; i["takes"] = fill(i["takes"], takeBase); if let f = i["fx"] as? [String: Any] { i["fx"] = deep(try modern(f), fxBase) }; return i
         }
         return t
     }

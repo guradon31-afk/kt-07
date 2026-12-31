@@ -335,13 +335,14 @@ struct MasterSheet: View {
     }
     private func isOn(_ x: FX) -> Bool {
         let p = editor.project
-        switch x { case .ott: return p.ott.on; case .shock: return !p.shock.isOff; case .peak: return p.peak.on; default: return p.max.on }
+        switch x { case .eq: return p.eq.works; case .ott: return p.ott.on; case .shock: return !p.shock.isOff; case .peak: return p.peak.on; default: return p.max.on }
     }
     var body: some View {
         Form {
             OrderSection(order: bind(\.masterOrder), all: FX.master, isOn: isOn)
             ForEach(FX.tidy(editor.project.masterOrder, FX.master)) { x in
                 switch x {
+                case .eq: EQSection(eq: bind(\.eq), scope: EQScope(editor: editor, track: nil))
                 case .ott: OTTSection(o: bind(\.ott))
                 case .shock: ShockSection(shock: bind(\.shock))
                 case .peak: PeakSection(peak: bind(\.peak))
@@ -356,6 +357,7 @@ struct EffectsSheet: View {
     @Binding var fx: Effects
     var editor: Editor?
     var track: UUID?             // トラックのエフェクトなら、音符を受け取れる
+    var scope: EQScope?          // アイテムのエフェクトで、音の成分を見るトラック
     var body: some View {
         Form {
             OrderSection(order: $fx.order, all: FX.standard, isOn: { fx.isOn($0) },
@@ -367,7 +369,7 @@ struct EffectsSheet: View {
     @ViewBuilder private func section(_ x: FX) -> some View {
         switch x {
         case .kero: KeroSection(k: $fx.kero, editor: editor, track: track)
-        case .eq: eq
+        case .eq: EQSection(eq: $fx.eq, scope: scope ?? editor.flatMap { e in track.map { EQScope(editor: e, track: $0) } })
         case .attack: attack
         case .comp: comp
         case .ott: OTTSection(o: $fx.ott)
@@ -376,15 +378,6 @@ struct EffectsSheet: View {
         case .shock: ShockSection(shock: $fx.shock)
         case .peak: PeakSection(peak: $fx.peak)
         case .max: MaxSection(m: $fx.max)
-        }
-    }
-    private var eq: some View {
-        Section("イコライザー") {
-            Knob(title: "低音カット（Hz）", value: $fx.lowCut, range: 20...500, format: "%.0f")
-            Knob(title: "低音（dB）", value: $fx.low, range: -18...18)
-            Knob(title: "中音（dB）", value: $fx.mid, range: -18...18)
-            Knob(title: "中音の位置（Hz）", value: $fx.midFreq, range: 200...6000, format: "%.0f")
-            Knob(title: "高音（dB）", value: $fx.high, range: -18...18)
         }
     }
     private var attack: some View {

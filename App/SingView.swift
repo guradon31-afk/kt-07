@@ -33,8 +33,7 @@ extension Editor {
 
     /// そのアイテムの少し前から少し後までを鳴らす。計算中なら、終わるのを待つ
     func hear(_ i: Item) {
-        hearing?.cancel()
-        player.stopPreview()
+        hush()
         if playing { toggle() }
         hearing = Task {
             try? await Task.sleep(for: .milliseconds(200))
@@ -48,11 +47,49 @@ extension Editor {
         }
     }
     /// 素材だけを元の高さで鳴らす
-    func hear(_ c: Clip) {
-        hearing?.cancel(); if playing { toggle() }
+    func hear(_ c: Clip, toggle: Bool = false) {
         guard let m = project.media.first(where: { $0.id == c.media }) else { return }
-        let url = dir.appendingPathComponent(m.file)
-        hearing = Task { if let x = try? await Task.detachedValue({ try await MediaIO.decode(url, from: c.start, to: c.end).mono }), !Task.isCancelled { try? player.preview(x) } }
+        let url = dir.appendingPathComponent(m.file); listen(c.id, toggle: toggle) { try await MediaIO.decode(url, from: c.start, to: c.end).mono }
+    }
+    /// 元の動画・音声の頭から30秒
+    func hear(_ m: Media) { let url = dir.appendingPathComponent(m.file), e = min(30, m.duration); listen(m.id, toggle: true) { try await MediaIO.decode(url, from: 0, to: e).mono } }
+    /// 試し聞きを止める
+    func hush() { hearing?.cancel(); player.stopPreview(); sounding = nil; soundFrom = nil }
+    /// どれを鳴らしているかを覚えながら鳴らす。toggle なら、鳴っているものをもう一度押すと止まる
+    func listen(_ key: UUID, toggle stop: Bool = true, _ get: @escaping @Sendable () async throws -> [Float]) {
+        let same = sounding == key; hush(); if stop, same { return }
+        if playing { toggle() }
+        sounding = key
+        hearing = Task {
+            guard let x = try? await Task.detachedValue(get), !Task.isCancelled else { if !Task.isCancelled { sounding = nil }; return }
+            do { try player.preview(x) } catch { sounding = nil; message = error.localizedDescription; return }
+            soundFor = Double(x.count) / sampleRate; soundFrom = Date()
+            try? await Task.sleep(for: .seconds(soundFor + 0.05))
+            if !Task.isCancelled { sounding = nil; soundFrom = nil }
+        }
+    }
+}
+
+/// 押すと鳴り、鳴っている間は進み具合の輪と停止の印になるボタン
+struct HearButton: View {
+    let editor: Editor
+    let key: UUID
+    var size = 30.0
+    let act: () -> Void
+    var body: some View {
+        let on = editor.sounding == key
+        Button(action: act) {
+            ZStack {
+                Circle().fill(on ? Color.accentColor : Color(white: 0.28))
+                if on {
+                    TimelineView(.animation) { t in
+                        let p = editor.soundFrom.map { t.date.timeIntervalSince($0) / max(0.05, editor.soundFor) } ?? 0
+                        Circle().trim(from: 0, to: min(1, max(0, p))).stroke(.white, lineWidth: 3).rotationEffect(.degrees(-90)).padding(1.5)
+                    }
+                }
+                Image(systemName: on ? "stop.fill" : "play.fill").font(.system(size: size * 0.42)).foregroundStyle(.white)
+            }.frame(width: size, height: size).contentShape(Circle().inset(by: -6))
+        }.buttonStyle(.plain).accessibilityLabel(on ? "止める" : "聞く")
     }
 }
 
@@ -67,6 +104,43 @@ private struct PowerBar: View {
     }
 }
 
+/// 選んだ音符だけに歌詞を入れる
+struct RangeLyricSheet: View {
+    let editor: Editor
+    let id: UUID
+    let notes: Set<UUID>
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var full = false
+    @FocusState private var typing: Bool
+    @AppStorage("sing.stop") private var stopTakes = false
+    var body: some View {
+        let t = editor.track(id) ?? Track(name: ""), room = t.melody(notes).count
+        var trial = t
+        let extra = trial.setLyrics(text, stopTakesNote: stopTakes, only: notes), cells = room + extra
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("例：さくら", text: $text, axis: .vertical).lineLimit(2...6).autocorrectionDisabled().focused($typing)
+                    LabeledContent("文字と音符の数") { Text("\(cells)文字 / \(room)音符").foregroundStyle(extra == 0 ? Color.green : Color.orange) }
+                    Toggle("「っ」にも音符を1つ使う", isOn: $stopTakes)
+                } footer: {
+                    Text(extra > 0 ? "\(extra)文字多いので、最後の\(extra)文字は入りません" : extra < 0 ? "音符が\(-extra)個余ります。余った音符の歌詞は空になります" : "選んだ音符にちょうど入ります")
+                }
+                Section {
+                    Button("選んだ音符に入れる") { editor.editTrack(id) { $0.setLyrics(text, stopTakesNote: stopTakes, only: notes) }; dismiss() }
+                    Button("選んだ音符の歌詞を消す", role: .destructive) { editor.editTrack(id) { $0.setLyrics("", only: notes) }; dismiss() }
+                } footer: { Text("選んでいない音符の歌詞はそのまま残ります。伸ばす所は「ー」、歌わない音符は「・」です") }
+                Section { Button("この歌詞で声を並べる画面を開く", systemImage: "music.mic") { full = true } }
+            }
+            .navigationTitle("選んだ音符の歌詞").navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("閉じる") { dismiss() } }
+            .onAppear { text = t.lyrics(notes); typing = true }
+            .sheet(isPresented: $full) { LyricSheet(editor: editor, id: id) }
+        }
+    }
+}
+
 /// MIDIトラックに歌詞を付けて、切り抜いた声を並べる
 struct LyricSheet: View {
     let editor: Editor
@@ -77,6 +151,7 @@ struct LyricSheet: View {
     @State private var progress: Double?
     @State private var fixing: Fix?
     @State private var asNew = false
+    @State private var folder: String?
     @AppStorage("sing.stop") private var stopTakes = false
     @AppStorage("sing.rotate") private var rotate = false
     @AppStorage("sing.early") private var early = true
@@ -100,6 +175,8 @@ struct LyricSheet: View {
                 }
                 stock(t)
                 Section("並べ方") {
+                    let homes = editor.project.shelves.filter { $0.folder != nil && $0.clips.contains { $0.kana != nil } }
+                    if !homes.isEmpty { Picker("使う素材", selection: $folder) { Text("全部").tag(String?.none); ForEach(homes) { h in Text(h.folder ?? "").tag(h.folder) } } }
                     Picker("同じ文字が何度も出るとき", selection: $rotate) { Text("いつも一番強い音").tag(false); Text("強い順に使い回す").tag(true) }
                     Toggle("母音を拍に合わせる（子音は少し前に出す）", isOn: $early)
                     Toggle("声の大きさをそろえる", isOn: $level)
@@ -117,7 +194,7 @@ struct LyricSheet: View {
             }
             .navigationTitle("\(t.name)の歌詞").navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("閉じる") { dismiss() } }
-            .onAppear { text = t.lyrics }
+            .onAppear { text = t.lyrics() }
             .sheet(item: $fixing) { f in SungSheet(editor: editor, id: f.id) }
             .alert("歌詞", isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } })) { Button("OK") {} } message: { Text(asked ?? "") }
             .confirmationDialog("今のトラックは残して、別のトラックを作りますか？", isPresented: $asNew, titleVisibility: .visible) { Button("作る") { run(remake: false) } }
@@ -137,7 +214,7 @@ struct LyricSheet: View {
         else if extra < 0 { asked = "音符が\(-extra)個余りました。伸ばす所に「ー」を入れるか、「音符ごとに直す」でずらしてください" }
     }
     @ViewBuilder private func stock(_ t: Track) -> some View {
-        let have = Set(editor.project.clips.compactMap { $0.kana }.map(Lyric.sound)), total = editor.project.clips.filter { $0.kana != nil }.count
+        let mine = editor.project.clips.filter { $0.kana != nil && (folder == nil || $0.folder == folder) }, have = Set(mine.compactMap { $0.kana }.map(Lyric.sound)), total = mine.count
         let want = Set(t.notes.flatMap { Lyric.split($0.lyric ?? "") }.filter { ![Lyric.hold, Lyric.stop, Lyric.rest].contains($0) }.map(Lyric.sound))
         let lack = want.subtracting(have).sorted()
         Section {
@@ -152,7 +229,7 @@ struct LyricSheet: View {
         Task {
             await editor.weigh { progress = $0 }
             progress = nil
-            guard let (new, _) = editor.sing(id, SingOptions(rotate: rotate, early: early, level: level, substitute: near), remake: remake) else { asked = "並べる歌詞がありません。先に歌詞を割り当ててください"; return }
+            guard let (new, _) = editor.sing(id, SingOptions(folder: folder, rotate: rotate, early: early, level: level, substitute: near), remake: remake) else { asked = "並べる歌詞がありません。先に歌詞を割り当ててください"; return }
             fixing = Fix(id: new)
         }
     }
@@ -229,12 +306,12 @@ struct SungSheet: View {
         .onDisappear { editor.player.stopPreview() }
     }
     private func row(_ i: Item, _ power: [UUID: Double]) -> some View {
-        let g = i.sung!, c = editor.project.clips.first { $0.id == i.take.clip }
+        let g = i.sung!, c = editor.project.clips.first { $0.id == (i.keep?.before ?? i.take).clip }
         return HStack(spacing: 12) {
             Button("聞く", systemImage: "play.circle.fill") { editor.hear(i) }.labelStyle(.iconOnly).font(.title2).buttonStyle(.borderless)
             Text(g.hold ? "ー" : g.kana).font(.title3.bold()).foregroundStyle(g.weak ? Color.orange : Color.primary).frame(width: 40)
             VStack(alignment: .leading, spacing: 3) {
-                Text(c.map { "素材「\($0.name)」" } ?? "素材なし").font(.callout)
+                Text((c.map { "素材「\($0.name)」" } ?? "素材なし") + (i.keep != nil ? "・加工済み" : "")).font(.callout)
                 HStack(spacing: 6) { PowerBar(value: c.flatMap { power[$0.id] } ?? 0, weak: g.weak); Text(noteName(Int(g.pitch.rounded()))).font(.caption2).foregroundStyle(.secondary) }
             }
             Spacer()
@@ -253,6 +330,8 @@ struct SwapView: View {
     var weakOnly = false
     @State private var now: UUID?
     @State private var cutting: Clip?
+    @State private var choosing = false
+    @State private var voice: VoiceDraft?
     @State private var order: [UUID] = []         // 直している間に並びが変わらないよう、開いたときの順を覚える
     private var id: UUID { now ?? first }
     private var spot: Int? { order.firstIndex(of: id) }
@@ -267,7 +346,8 @@ struct SwapView: View {
                         Spacer()
                         Button("前後と一緒に聞く", systemImage: "play.fill") { editor.hear(i) }.buttonStyle(.borderedProminent)
                     }
-                    if let c = p.clips.first(where: { $0.id == i.take.clip }) {
+                    if !i.isEmpty { Button(i.keep == nil ? "この音の声を加工する" : "声の加工を続ける", systemImage: "waveform.and.mic") { Task { voice = await editor.voiceDraft(i.id) } } }
+                    if let c = p.clips.first(where: { $0.id == (i.keep?.before ?? i.take).clip }) {
                         Button("今の素材「\(c.name)」の切り出しを直す", systemImage: "scissors") { cutting = c }
                         Button("この歌の「\(g.kana)」を全部この音にする") {
                             let all = (editor.track(track)?.items ?? []).filter { $0.sung?.kana == g.kana && $0.sung?.hold == g.hold }.map(\.id); editor.swap(Set(all), to: c)
@@ -277,7 +357,7 @@ struct SwapView: View {
                 Section(same.isEmpty ? "同じ文字の素材はありません" : "同じ文字（強い順）") { ForEach(same) { c in row(c, i) } }
                 if !near.isEmpty { Section("近い音") { ForEach(near.prefix(20)) { c in row(c, i) } } }
                 Section {
-                    Menu("ほかの素材から選ぶ") { ForEach(p.clips) { c in Button(c.name) { choose(c) } } }
+                    Button("ほかの素材から選ぶ") { choosing = true }
                 }
             } else { Text("この音は、もうありません") }
         }
@@ -295,6 +375,8 @@ struct SwapView: View {
             if order.isEmpty { order = (editor.track(track)?.items ?? []).filter { $0.sung != nil && (!weakOnly || $0.sung!.weak || $0.id == first) }.sorted { $0.beat < $1.beat }.map(\.id) }
         }
         .task { await editor.weigh() }
+        .sheet(isPresented: $choosing) { ClipPicker(editor: editor, title: "素材を選ぶ", verb: "これにする") { choose($0) } }
+        .fullScreenCover(item: $voice) { d in ItemVoiceEditor(editor: editor, draft: d) }
         .sheet(item: $cutting, onDismiss: { Task { await editor.weigh() } }) { c in ClipEditor(editor: editor, clip: c) }
     }
     private func step(_ d: Int) { guard let s = spot, order.indices.contains(s + d) else { return }; now = order[s + d]; if let i = editor.item(id) { editor.hear(i) } }

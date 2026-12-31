@@ -1,4 +1,5 @@
 import AVFoundation
+import UIKit
 
 /// 音声スレッドと画面側で共有する値。確保は最初の1回だけ
 private final class Shared {
@@ -9,6 +10,9 @@ private final class Shared {
     let loop = UnsafeMutablePointer<Int>.allocate(capacity: 2)     // 始まりと終わり。終わりが0なら繰り返さない
     let limiter = Limiter()
     let bus = MasterBus()
+    static let kept = 16_384
+    let tail = UnsafeMutablePointer<Float>.allocate(capacity: kept)      // 最後に鳴らした音（成分の表示用）
+    let spot = UnsafeMutablePointer<Int>.allocate(capacity: 1)
     let master = UnsafeMutablePointer<Float>.allocate(capacity: 1)
     var stems: [Bank] = []                 // エンジン停止中だけ差し替える
     init() {
@@ -16,9 +20,10 @@ private final class Shared {
         meters.initialize(repeating: 0, count: Self.maxTracks + 1)
         position.initialize(to: 0)
         master.initialize(to: 1)
+        tail.initialize(repeating: 0, count: Self.kept); spot.initialize(to: 0)
         loop.initialize(repeating: 0, count: 2)
     }
-    deinit { gains.deallocate(); meters.deallocate(); position.deallocate(); loop.deallocate(); master.deallocate() }
+    deinit { gains.deallocate(); meters.deallocate(); position.deallocate(); loop.deallocate(); master.deallocate(); tail.deallocate(); spot.deallocate() }
 
     func render(_ frames: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>) {
         var done = 0
@@ -46,6 +51,9 @@ private final class Shared {
         bus.process(l, r, frames)
         for i in 0..<frames { l[i] *= m; r[i] *= m; limiter.process(&l[i], &r[i]); top = max(top, abs(l[i]), abs(r[i])) }
         meters[Self.maxTracks] = max(top, meters[Self.maxTracks] * 0.85)
+        let w = spot.pointee
+        for i in 0..<frames { tail[(w + i) % Self.kept] = (l[i] + r[i]) * 0.5 }
+        spot.pointee = (w + frames) % Self.kept
         position.pointee = at + frames
     }
 }
@@ -59,6 +67,8 @@ final class Player {
     private let gate = UnsafeMutablePointer<Bool>.allocate(capacity: 1)
     private let reader = DispatchQueue(label: "reader", qos: .userInitiated)
     private(set) var playing = false
+    private var away: NSObjectProtocol?
+    deinit { if let away { NotificationCenter.default.removeObserver(away) } }
 
     init() {
         gate.initialize(to: false)
@@ -73,6 +83,11 @@ final class Player {
                 silence.pointee = true
             }
             return noErr
+        }
+        // 鳴らしていないのに裏で動き続けないように、裏へ回ったら止める。次に鳴らすときに動き出す
+        away = NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self, !self.playing else { return }
+            self.audition.stop(); self.engine.stop()
         }
         engine.attach(source); engine.attach(audition)
         engine.connect(source, to: engine.mainMixerNode, format: format)
@@ -120,18 +135,27 @@ final class Player {
             }
         }
     }
+    /// マスターから出た最後のn個
+    func heard(_ n: Int) -> [Float] { let w = shared.spot.pointee, K = Shared.kept; return (0..<n).map { (i: Int) -> Float in shared.tail[(w + K * 2 - n + i) % K] } }
+    /// 指で動かしている間の値を、保存を待たずに鳴らす
+    func setEQ(_ e: EQ) { shared.bus.eq.set(e) }
     func setGains(_ g: [(Float, Float)], master: Float, fx: MasterFX) {
         shared.master.pointee = master; shared.bus.set(fx)
         for (i, v) in g.prefix(Shared.maxTracks).enumerated() { shared.gains[i * 2] = v.0; shared.gains[i * 2 + 1] = v.1 }
     }
     func stopPreview() { audition.stop() }
-    func preview(_ x: [Float]) throws {
+    /// 試し聞きを始めてからの秒数。鳴っていなければ nil
+    var previewed: Double? {
+        guard audition.isPlaying, let n = audition.lastRenderTime, let t = audition.playerTime(forNodeTime: n) else { return nil }
+        return max(0, Double(t.sampleTime) / t.sampleRate)
+    }
+    func preview(_ x: [Float], loop: Bool = false) throws {
         guard !x.isEmpty, let b = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(x.count)) else { return }
         b.frameLength = b.frameCapacity
         for c in 0..<2 { for i in x.indices { b.floatChannelData![c][i] = max(-1, min(1, x[i])) } }
         try start()
         audition.stop()
-        audition.scheduleBuffer(b)
+        audition.scheduleBuffer(b, at: nil, options: loop ? .loops : [])
         audition.play()
     }
 }
