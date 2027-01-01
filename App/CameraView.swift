@@ -29,6 +29,10 @@ struct CameraSection: View {
             Knob(title: "傾き（度）", value: own(\.turn), range: -360...360, format: "%.0f")
         }
         Section {
+            Knob(title: "左右に回り込む（度）", value: bind(\.roundY), range: -360...360, format: "%.0f")
+            Knob(title: "上下に回り込む（度）", value: bind(\.roundX), range: -180...180, format: "%.0f")
+        } header: { Text("見る点のまわりを回る") } footer: { Text("見る点との距離を保ったまま、カメラごと回ります。動かすには「動き」の「まわりを回る」にキーを打つか、上の「まわりを1周する」を選びます") }
+        Section {
             Picker("見る相手", selection: bind(\.target)) {
                 Text("画面の中央").tag(0)
                 ForEach(targets, id: \.0) { t in Text("レイヤー\(t.0)（\(t.1)）").tag(t.0) }

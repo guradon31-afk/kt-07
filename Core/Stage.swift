@@ -221,6 +221,7 @@ struct Layer: Equatable {
     var path: [Layer] = [], fade: [Double] = [], ghost = false       // 動きの尾。新しい順の置き方と、それぞれの重さ
     var z = 0.0, tiltX = 0.0, tiltY = 0.0        // 立体に置くときの奥行きと回転
     var lens: [Double]?             // 画面の点を、置いた板の上の点へ移す式（3×3。画面の高さを1とし、中央が原点）
+    var block: Block?               // 立体化
     var gain = 1.0, far = 0.0       // 遠近による見た目の倍率と、カメラからの距離
     var warp: Warp?                 // 場面の切り替え。ここまでに描いた画面をゆがませる
 

@@ -925,6 +925,9 @@ private struct KeySection: View {
             Knob(title: "見る点の横", value: bind(\.aimX), range: -4000...4000, format: "%.0f")
             Knob(title: "見る点の縦", value: bind(\.aimY), range: -4000...4000, format: "%.0f")
             Knob(title: "見る点の奥行き", value: bind(\.aimZ), range: -4000...4000, format: "%.0f")
+        case .round:
+            Knob(title: "左右に回り込む（度）", value: bind(\.roundY), range: -1080...1080, format: "%.0f")
+            Knob(title: "上下に回り込む（度）", value: bind(\.roundX), range: -360...360, format: "%.0f")
         case .lens:
             Knob(title: "視野角（度）の増減", value: bind(\.fov), range: -170...170, format: "%.0f")
             Knob(title: "深度ぼけの増減", value: bind(\.haze), range: -100...100, format: "%.0f")

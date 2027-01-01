@@ -279,6 +279,18 @@ struct DressSection: View {
             Button("効果を追加", systemImage: "plus") { adding = true }
                 .sheet(isPresented: $adding) { EffectShelf(groups: entries) }
         } footer: { Text(dress.count == 0 ? "まだ何もかかっていません" : "上から順にかかります。目で入り切り、タップで細かい設定、左へ払うと外せます。光やぼかしなどは何個でも重ねられ、ドラッグで順番を変えられます") }
+        if dress.look.solid?.on == true, let o = editor.object(id) {
+            Section {
+                Button("斜めに向ける", systemImage: "cube") { editor.editObject(id) { $0.clearKeys(.tilt, at: 0); $0.tiltX = -20; $0.tiltY = 35 } }
+                Button("くるくる回す（1周）", systemImage: "rotate.3d") {
+                    editor.editObject(id) { o in
+                        o.keys.removeAll { $0.part == .tilt }; o.tiltY = 0; let e = Ease(kind: .linear)
+                        o.keys += [KeyFrame(at: 0, part: .tilt, pose: Pose(), ease: e), KeyFrame(at: o.length, part: .tilt, pose: Pose(tiltY: 360), ease: e)]; o.keys.sort { $0.at < $1.at }
+                    }
+                }
+                if o.tilts { Button("正面に戻す", systemImage: "arrow.uturn.backward") { editor.editObject(id) { $0.keys.removeAll { $0.part == .tilt }; $0.tiltX = 0; $0.tiltY = 0 } } }
+            } header: { Text("立体の向き") } footer: { Text("細かい向きは「位置」のX軸回転・Y軸回転、動きは「動き」の「立体回転」で変えられます") }
+        }
         if !group { Section { Picker("合成モード", selection: $dress.look.blend) { ForEach(Blend.allCases) { Text($0.label).tag($0) } } } }
         Section("構成のコピー") {
             Button("この構成をコピー", systemImage: "doc.on.doc") { Recipes.shared.film = dress }.disabled(dress.isEmpty)
@@ -338,6 +350,7 @@ struct BasicSheet: View {
         case .leave: MotionSection(title: "動き", note: "終わりの手前から、決めた時間をかけてこの状態になって消えます", motion: Binding(get: { dress.leave ?? Dress.plainLeave }, set: { if dress.leave != nil { dress.leave = $0 } }))
         case .smear: SmearSection(look: $dress.look)
         case .tune: tune
+        case .solid: solid
         case .blur: Section { Knob(title: "ぼかし", value: $dress.look.blur, range: 0...0.15, format: "%.3f"); Knob(title: "モザイク", value: $dress.look.mosaic, range: 0...0.3, format: "%.3f") }
         case .crop:
             Section("切り落とす幅") {
@@ -353,6 +366,33 @@ struct BasicSheet: View {
         case .shake: Section { Knob(title: "横の揺れ", value: $dress.look.shakeX, range: 0...0.2, format: "%.3f"); Knob(title: "縦の揺れ", value: $dress.look.shakeY, range: 0...0.2, format: "%.3f"); Knob(title: "速さ（毎秒）", value: $dress.look.shakeRate, range: 1...60, format: "%.0f") }
         case .tile: Section { Stepper("横：\(dress.look.across)個", value: $dress.look.across, in: 1...9); Stepper("縦：\(dress.look.down)個", value: $dress.look.down, in: 1...9) }
         }
+    }
+    private func own<T>(_ k: WritableKeyPath<Solid, T>) -> Binding<T> {
+        Binding(get: { (dress.look.solid ?? Solid())[keyPath: k] }, set: { v in var s = dress.look.solid ?? Solid(); s[keyPath: k] = v; dress.look.solid = s })
+    }
+    private var side: Binding<Color> {
+        Binding(get: { let c = (dress.look.solid ?? Solid()).color; return Color(red: c.r, green: c.g, blue: c.b) }, set: { v in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0; UIColor(v).getRed(&r, green: &g, blue: &b, alpha: &a)
+            own(\.color).wrappedValue = Paint(r: min(1, max(0, r)), g: min(1, max(0, g)), b: min(1, max(0, b)))
+        })
+    }
+    @ViewBuilder private var solid: some View {
+        let s = dress.look.solid ?? Solid()
+        Section {
+            Knob(title: "厚み", value: own(\.depth), range: 1...600, format: "%.0f")
+            Picker("元の位置に置く面", selection: own(\.front)) { Text("厚みの真ん中").tag(false); Text("表の面").tag(true) }
+        } footer: { Text("正面からだと厚みが見えません。前の画面の「斜めに向ける」「くるくる回す」を使うか、カメラ制御で回り込んでください") }
+        Section("側面") {
+            Picker("色", selection: own(\.tinted)) { Text("絵のふちの色").tag(false); Text("決めた色").tag(true) }.pickerStyle(.segmented)
+            if s.tinted { ColorPicker("側面の色", selection: side, supportsOpacity: false) }
+        }
+        Section {
+            Knob(title: "明るさの差", value: own(\.shade), range: 0...1, format: "%.2f")
+            Knob(title: "光の向き・横（負が左）", value: own(\.lightX), range: -4...4, format: "%.2f")
+            Knob(title: "光の向き・縦（負が上）", value: own(\.lightY), range: -4...4, format: "%.2f")
+            Toggle("表と裏の面にも光を当てる", isOn: own(\.face))
+        } header: { Text("光") } footer: { Text("横と縦を0にすると、正面から当たります") }
+        Section { Knob(title: "形とみなす濃さ", value: own(\.level), range: 0.02...0.98, format: "%.2f") } footer: { Text("半透明の絵で、形が大きすぎたり欠けたりするときに変えます") }
     }
     private var tune: some View {
         Section {

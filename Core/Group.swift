@@ -99,7 +99,7 @@ extension Stage {
     }
     /// 置き方だけを求める。グループの分も含む
     func placed(_ r: Row, _ c: Cue, _ owners: [(Row, Cue)], _ cam: (Row, Cue)?, _ t: Double) -> Layer {
-        if cam != nil || r.object?.tilts == true || owners.contains(where: { $0.0.object?.tilts == true }) { return solid(r, c, owners, cam, t) }
+        if cam != nil || r.video.look.solid?.on == true || r.object?.tilts == true || owners.contains(where: { $0.0.object?.tilts == true }) { return solid(r, c, owners, cam, t) }
         var l = form(r, c, t)
         if let h = hull(owners, t) { l.enter(h, wide) }
         return l

@@ -16,6 +16,8 @@ final class Still {
     deinit { bytes.deallocate(); clear?.deallocate() }
     /// 透明度。元の大きさのものと、色の面に合わせた縦横半分のもの
     private(set) var clear: UnsafeMutablePointer<UInt8>?
+    private let lock = NSLock()
+    private var memo: (Double, Outline?)?
     var image: kp_image { kp_image(y: bytes, u: bytes + w * h, v: bytes + w * h * 5 / 4, a: clear, w: Int32(w), h: Int32(h)) }
 
     /// 透明度つきの画像から作る（RGBA、色には透明度を掛けてあるもの）
@@ -37,6 +39,13 @@ final class Still {
         q.blur = Int32(max(0, min(400, (blur / 1.7).rounded()))); q.mosaic = Int32(max(0, min(2000, mosaic.rounded())))
         kp_paint(image, &q, o.image)
         return o
+    }
+    /// 形のふちまでの距離。同じ絵なら前の計算を使う
+    func outline(_ level: Double) -> Outline? {
+        if clear == nil { return nil }
+        lock.lock(); defer { lock.unlock() }
+        if let m = memo, m.0 == level { return m.1 }
+        let o = Outline(self, level: level); memo = (level, o); return o
     }
     /// 同じ形の黒い影
     func shade() -> Still {
@@ -95,18 +104,19 @@ final class Still {
             }()
             let clip = v.clip ? [(v.x * cw).rounded(), (v.y * ch).rounded(), ((v.x + v.w) * cw).rounded(), ((v.y + v.h) * ch).rounded()] : [0, 0, cw, ch]
             /// 縮めて取り込んだ映像に合わせて直した、置き方
-            func grid(_ l: Layer) -> (m: [Double], box: [Double], flat: [Double]?)? {
+            func grid(_ l: Layer) -> (m: [Double], box: [Double], flat: [Double]?, place: [Double]?)? {
                 guard let g = l.place(sw, sh, cw, ch) else { return nil }
                 var m = [g.m[0] * kx, g.m[1] * kx, g.m[2] * kx, g.m[3] * ky, g.m[4] * ky, g.m[5] * ky]
                 var box = [g.box[0] * kx, g.box[1] * ky, g.box[2] * kx, g.box[3] * ky]
                 if let fx { m[2] += fx.1; m[5] += fx.2; box = [0, 0, Double(fx.0.w), Double(fx.0.h)] }
                 guard box[2] > box[0], box[3] > box[1] else { return nil }
-                guard let f = l.flat(cw, ch) else { return (m, box, nil) }
-                return ((Grid3(m: m + [0, 0, 1]) * f).m, box, f.m)
+                guard let f = l.flat(cw, ch) else { return (m, box, nil, nil) }
+                return ((Grid3(m: m + [0, 0, 1]) * f).m, box, f.m, m)
             }
             func put(_ s: Still, _ l: Layer, _ alpha: Double, _ blend: Blend) {
                 guard alpha > 0.002, let g = grid(l) else { return }
                 let d = image, i = s.image
+                if let b = l.block, let m = g.place { s.block(on: self, b, grid: m, box: g.box, edge: edge, cw, ch, alpha: alpha, blend: blend, threads: threads); return }
                 if let f = g.flat {
                     let n = max(1, threads), hold: [Double]? = v.clip ? f : nil
                     DispatchQueue.concurrentPerform(iterations: n) { k in kp_tilt(d, i, g.m, g.box, hold, clip, alpha, blend.number, Int32(k), Int32(n)) }
@@ -126,7 +136,7 @@ final class Still {
                 return out
             }
             func cast(_ n: Layer) -> Layer { var q = n; q.dx += look.shadowX * ch / (v.w * cw); q.dy += look.shadowY / v.h; return q }
-            let top = fx?.0 ?? s, dark = look.shadow ? top.shade() : nil
+            let top = fx?.0 ?? s, edge = l.video.look.solid.flatMap { $0.on ? top.outline($0.level) : nil }, dark = look.shadow ? top.shade() : nil
             func scene(_ l: Layer) {
                 let all = spots(l)
                 if let dark { for n in all { put(dark, cast(n), l.opacity * look.shadowAlpha, .normal) } }
@@ -139,11 +149,12 @@ final class Still {
                     guard let g = grid(n) else { continue }
                     if g.flat != nil {
                         // 一部がカメラの後ろに回るときは、画面全体を描く範囲にする
-                        let k = Grid3(m: g.m).inverse
-                        for (bx, by) in [(g.box[0], g.box[1]), (g.box[2], g.box[1]), (g.box[0], g.box[3]), (g.box[2], g.box[3])] {
+                        var all = [g.m]
+                        if let b = n.block, let m = g.place { for e in [b.near, b.rear] { var q = n; q.lens = e; if let f = q.flat(cw, ch) { all.append((Grid3(m: m + [0, 0, 1]) * f).m) } } }
+                        for k in all.map({ Grid3(m: $0).inverse }) { for (bx, by) in [(g.box[0], g.box[1]), (g.box[2], g.box[1]), (g.box[0], g.box[3]), (g.box[2], g.box[3])] {
                             guard let e = k?.at([bx, by, 1]), e[2] > 16 else { r = [0, 0, cw, ch]; break }
                             let x = e[0] / e[2], y = e[1] / e[2]; r = [min(r[0], x), min(r[1], y), max(r[2], x), max(r[3], y)]
-                        }
+                        } }
                         continue
                     }
                     let m = g.m, det = m[0] * m[4] - m[1] * m[3]

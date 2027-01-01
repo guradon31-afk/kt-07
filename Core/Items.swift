@@ -657,8 +657,9 @@ func decodeProject(_ data: Data) throws -> Project {
     let takeBase = try object(Take()), itemBase = try object(Item(beat: 0, length: 1))
     p["media"] = fill(p["media"], ["made": false, "still": false, "silent": false])
     let objectBase = try object(VisualObject()), keyBase = try object(KeyFrame())
+    let lensBase = try object(Lens())
     let placedObjects = p["objects"] as? [[String: Any]] ?? []
-    p["objects"] = placedObjects.map { (o: [String: Any]) -> [String: Any] in deep(o, objectBase).merging(["keys": (o["keys"] as? [[String: Any]] ?? []).map { (k: [String: Any]) -> [String: Any] in deep(k, keyBase) }]) { _, b in b } }
+    p["objects"] = placedObjects.map { (o: [String: Any]) -> [String: Any] in deep(o["lens"] is [String: Any] ? o.merging(["lens": deep(o["lens"], lensBase)]) { _, b in b } : o, objectBase).merging(["keys": (o["keys"] as? [[String: Any]] ?? []).map { (k: [String: Any]) -> [String: Any] in deep(k, keyBase) }]) { _, b in b } }
     p["tracks"] = try fill(p["tracks"], try object(Track(name: ""))).map { t -> [String: Any] in
         var t = t
         if var fx = t["fx"] as? [String: Any] {

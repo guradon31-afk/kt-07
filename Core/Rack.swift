@@ -88,20 +88,20 @@ extension Project {
 
 /// 種類ごとに1つだけ付けられる効果。重ねがけするものより先にかかる
 enum Basic: String, Codable, CaseIterable, Identifiable {
-    case enter, leave, smear, shake, tune, crop, key
+    case enter, leave, smear, shake, tune, crop, key, solid
     case blur, shadow, tile         // 前の版のもの。使っているときだけ並ぶ
     var id: String { rawValue }
-    static let offered: [Basic] = [.enter, .leave, .smear, .shake, .tune, .crop, .key]
+    static let offered: [Basic] = [.enter, .leave, .smear, .shake, .tune, .crop, .key, .solid]
     var label: String {
         switch self {
-        case .enter: return "出だしの動き"; case .leave: return "消えるときの動き"; case .smear: return "モーションブラー"; case .shake: return "振動"
+        case .enter: return "出だしの動き"; case .leave: return "消えるときの動き"; case .smear: return "モーションブラー"; case .shake: return "振動"; case .solid: return "立体化"
         case .tune: return "色調補正"; case .crop: return "クリッピング"; case .key: return "クロマキー"
         case .blur: return "ぼかし・モザイク（前の版）"; case .shadow: return "影（前の版）"; case .tile: return "並べる（前の版）"
         }
     }
     var note: String {
         switch self {
-        case .enter: return "現れた瞬間の拡大や跳ね返り"; case .leave: return "終わりぎわの動きと消え方"; case .smear: return "動きに尾を付ける"; case .shake: return "細かく揺らす"
+        case .enter: return "現れた瞬間の拡大や跳ね返り"; case .leave: return "終わりぎわの動きと消え方"; case .smear: return "動きに尾を付ける"; case .shake: return "細かく揺らす"; case .solid: return "文字や図形に厚みを付けて3Dにする"
         case .tune: return "明るさ・コントラスト・彩度・色相"; case .crop: return "上下左右の端を切り落とす"; case .key: return "決めた色を透明にする"
         default: return ""
         }
@@ -115,7 +115,7 @@ extension Look {
         case .tune: return bright != 0 || contrast != 1 || saturation != 1 || hue != 0 || mono
         case .blur: return blur > 0 || mosaic > 0
         case .crop: return left != 0 || top != 0 || right != 0 || bottom != 0
-        case .key: return key; case .shadow: return shadow; case .shake: return shakeX != 0 || shakeY != 0; case .tile: return across > 1 || down > 1; case .smear: return smear?.on == true
+        case .key: return key; case .shadow: return shadow; case .shake: return shakeX != 0 || shakeY != 0; case .tile: return across > 1 || down > 1; case .smear: return smear?.on == true; case .solid: return solid?.on == true
         case .enter, .leave: return false
         }
     }
@@ -129,6 +129,7 @@ extension Look {
         case .shake: shakeX = o.shakeX; shakeY = o.shakeY; shakeRate = o.shakeRate
         case .tile: across = o.across; down = o.down
         case .smear: smear = o.smear
+        case .solid: solid = o.solid
         case .enter, .leave: break
         }
     }
@@ -149,13 +150,14 @@ struct Dress: Equatable {
     var count: Int { basics.count + (look.filters ?? []).count }
 
     func lit(_ b: Basic) -> Bool {
-        switch b { case .enter: return motion.on; case .leave: return leave?.on == true; case .key: return look.key; case .shadow: return look.shadow; case .smear: return look.smear?.on == true; default: return look.resting?.contains(b) != true }
+        switch b { case .enter: return motion.on; case .leave: return leave?.on == true; case .key: return look.key; case .shadow: return look.shadow; case .smear: return look.smear?.on == true; case .solid: return look.solid?.on == true; default: return look.resting?.contains(b) != true }
     }
     mutating func set(_ b: Basic, _ on: Bool) {
         note(b)
         switch b {
         case .enter: motion.on = on; case .leave: leave?.on = on; case .key: look.key = on; case .shadow: look.shadow = on
         case .smear: var s = look.smear ?? Smear(); s.on = on; look.smear = s
+        case .solid: var s = look.solid ?? Solid(); s.on = on; look.solid = s
         default: look.resting?.removeAll { $0 == b }; if !on { look.resting = (look.resting ?? []) + [b] }; tidy()
         }
     }

@@ -15,6 +15,19 @@ void kp_import(const uint8_t *y, int ys, const uint8_t *uv, int uvs, int w, int 
 /// m: 画面の点→元映像の点。box: 元映像の使う範囲。clip: 画面側で描いてよい範囲。
 /// 画面を縦に count 等分した index 番目だけを描く（複数のCPUで分担するため）
 void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const double *clip, double opacity, int blend, int index, int count);
+/// 絵の濃い所の形について、ふちまでの距離（画素）を求める。中は負。k 画素ごとにまとめ、まわりに2つずつ余白を付けた ew×eh に書く
+void kp_field(const uint8_t *alpha, int w, int h, int k, double level, float *out, int ew, int eh);
+typedef struct {
+    double near[9], rear[9];        // 画面の点→表・裏の面の上の、元映像の点
+    double box[4], skew[4];         // 使う範囲と、板の上の向き→元映像の向き（2×2）
+    double light[3], shade;         // 板の横・縦・表向きに対する光の当たり方と、明るさの差
+    int face, tint; double cy, cu, cv;
+    double opacity; int blend;
+    const float *edge; int ew, eh; double step;
+    int area[4];                    // 描く範囲。偶数にそろえる
+} kp_block;
+/// 厚みのある絵を描く。画面の点ごとに、表の面から裏の面まで進んで最初に当たった所の色を置く
+void kp_solid(kp_image d, kp_image s, const kp_block *b, int index, int count);
 /// 遠近のある置き方で描く。m は画面の点→元映像の点の3×3の式。flat があれば、その式で移した先が frame の中にある所だけを描く
 void kp_tilt(kp_image d, kp_image s, const double *m, const double *box, const double *flat, const double *frame, double opacity, int blend, int index, int count);
 typedef struct { double bright, contrast, saturation, hue, ty, tu, tv, ku, kv, range, soft; int mono, key, blur, mosaic; } kp_look;
