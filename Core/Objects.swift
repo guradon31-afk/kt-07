@@ -1,6 +1,6 @@
 import Foundation
 
-enum ObjectKind: String, Codable, CaseIterable { case movie, image, text, shape, cross }
+enum ObjectKind: String, Codable, CaseIterable { case movie, image, text, shape, cross, group }
 enum Figure: String, Codable, CaseIterable, Identifiable {
     case square, round
     var id: String { rawValue }
@@ -35,6 +35,7 @@ struct VisualObject: Codable, Equatable, Identifiable {
     var caption = Caption()
     var figure = Figure.square, color = Paint()
     var cross = Cross()             // 場面の切り替え
+    var group: Crew?               // グループ制御
 }
 
 extension Project {

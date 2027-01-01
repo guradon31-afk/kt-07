@@ -44,14 +44,14 @@ final class Projector {
         let s = stage.settings, k = (playing ? fine : 854) / Double(max(s.width, s.height)), w = Int(Double(s.width) * k), h = Int(Double(s.height) * k), memory = memory
         queue.async { [weak self] in
             let began = CACurrentMediaTime()
-            let c = Still(w, h), cw = Double(c.w), ch = Double(c.h), list = stage.layers(t + 0.5 / Double(max(1, s.fps)))
+            let c = Still(w, h), cw = Double(c.w), ch = Double(c.h), list = stage.layers(t + 0.5 / Double(max(1, s.fps)), smears: playing ? 10 : 32)
             c.fill(s)
             c.draw(list, threads: 2) { l in
                 if let f = reel.frame(l, cw, ch, wait: !playing) { memory.last[l.track] = (l.media, f); return f }
                 guard let m = memory.last[l.track], m.0 == l.media else { return nil }
                 return m.1
             }
-            if playing { for d in [0.3, 0.7, 1.1] { for l in stage.layers(t + d) { reel.prepare(l, cw, ch) } } }
+            if playing { for d in [0.3, 0.7, 1.1] { for l in stage.layers(t + d, smears: 2) { reel.prepare(l, cw, ch) } } }
             let img = Drawing.image(c)
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -196,6 +196,7 @@ struct VideoView: View {
                     o.video.flip = .none; o.video.h = 0.4; o.video.w = 0.4 * Double(s.height) / Double(s.width); o.video.x = (1 - o.video.w) / 2; o.video.y = 0.3
                     picked = editor.put(o, seconds: 3)
                 }
+                Button("グループ制御", systemImage: "square.stack.3d.up") { mode = 0; let id = editor.putGroup(); picked = id; detail = Pick(id: id, track: false) }
                 Menu("トランジション", systemImage: "arrow.right.and.line.vertical.and.arrow.left") {
                     ForEach(Cross.Kind.allCases) { k in Button(k.label) { mode = 0; picked = editor.putCross(k) } }
                 }
@@ -229,7 +230,7 @@ struct VideoView: View {
             }.disabled(o == nil || cross)
             Group {
             Button("設定", systemImage: "slider.horizontal.3") { if let o { detail = Pick(id: o.id, track: false) } }
-            Menu("キーを追加", systemImage: "diamond.fill") { ForEach(Part.each) { q in Button(q.label) { if let o { editor.pose(o.id, q) } } } }.disabled(cross)
+            Menu("キーを追加", systemImage: "diamond.fill") { ForEach(Part.fit(o?.kind)) { q in Button(q.label) { if let o { editor.pose(o.id, q) } } } }.disabled(cross)
             Button("分割", systemImage: "scissors") {
                 guard let o else { return }
                 let b = editor.project.beat(editor.player.seconds)
@@ -293,7 +294,7 @@ struct VideoView: View {
         ProjectorView(editor: editor, projector: projector)
             .aspectRatio(ratio, contentMode: .fit)
             .overlay { if away { Rectangle().strokeBorder(Color.white.opacity(0.5), lineWidth: 2) } }
-            .overlay { GeometryReader { g in ZStack { route(g.size); frame(g.size); knots(g.size) }.frame(width: g.size.width, height: g.size.height) } }
+            .overlay { GeometryReader { g in ZStack { route(g.size); frame(g.size); knots(g.size) }.frame(width: g.size.width, height: g.size.height).modifier(Held(hull: hull, size: g.size)) } }
             .scaleEffect(near)
             .frame(maxWidth: .infinity, maxHeight: 280)
             .background(Color(white: away ? 0.1 : 0))
@@ -311,6 +312,19 @@ struct VideoView: View {
     private var near: CGFloat { away ? 0.5 : 1 }
     private var away: Bool { far && mode == 0 && editor.object(picked).map { $0.kind != .cross } == true }
 
+    /// 選んだものを動かしているグループの分。枠や道にも同じ変化をかけて、見えている場所に重ねる
+    private var hull: Hull? {
+        let _ = editor.cursor
+        guard mode == 0, let o = editor.object(picked) else { return nil }
+        return editor.project.hull(o, at: editor.player.seconds)
+    }
+    /// 指の動きを、グループの中での動きに直す
+    private func inner(_ d: CGSize) -> CGSize {
+        guard let h = hull else { return d }
+        let a = -h.turn * .pi / 180, k = 1 / max(0.01, h.scale), x = Double(d.width), y = Double(d.height)
+        let u: Double = (x * cos(a) - y * sin(a)) * k, v: Double = (x * sin(a) + y * cos(a)) * k
+        return CGSize(width: h.flipX ? -u : u, height: h.flipY ? -v : v)
+    }
     /// キーの間を中心が通る道と、キーごとの場所。丸はなぞって動かせる
     @ViewBuilder private func route(_ size: CGSize) -> some View {
         let _ = editor.cursor
@@ -340,7 +354,7 @@ struct VideoView: View {
                 if knot?.0 == k.id || hypot(q.x - here.x, q.y - here.y) > 16 / near {
                     Circle().fill(Color.cyan).overlay { Circle().stroke(Color.black, lineWidth: 1.5 / near) }.frame(width: 15 / near, height: 15 / near)
                         .padding(12 / near).contentShape(Circle()).position(q)
-                        .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { d in drag(o, k, d.translation, size) }.onEnded { _ in knot = nil })
+                        .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { d in drag(o, k, inner(d.translation), size) }.onEnded { _ in knot = nil })
                         .accessibilityLabel("キーの場所")
                 }
             }
@@ -388,6 +402,7 @@ struct VideoView: View {
             }
             // 左上を止めて大きさを変える
             let k = max(0.02, min(4 / max(o.video.w, o.video.h), k))
+            if o.kind == .group { editor.edit { p in if let i = p.objects.firstIndex(where: { $0.id == id }) { var n = o; n.resize(k); p.objects[i].video = n.video } }; return }
             editor.edit { p in if let i = p.objects.firstIndex(where: { $0.id == id }) { var n = o; n.resize(k); p.objects[i].video.w = n.video.w; p.objects[i].video.h = n.video.h; p.objects[i].caption.size = n.caption.size } }
         } else if let o = hold { editor.editTrack(id) { $0.video.w = min(3, max(0.03, o.w * k)); $0.video.h = min(3, max(0.03, o.h * k)) } }
     }
@@ -402,16 +417,16 @@ struct VideoView: View {
                     Circle().fill(Color.yellow).frame(width: 18, height: 18).padding(13).contentShape(Rectangle())
                         .gesture(DragGesture(coordinateSpace: .global).onChanged { d in
                             let o = hold ?? v; hold = o; if held == nil { held = editor.object(picked) }
-                            let ow: Double = o.w * Double(size.width), oh: Double = o.h * Double(size.height), z = Double(near)
-                            let a: Double = (ow + Double(d.translation.width) / z) / max(1, ow), b: Double = (oh + Double(d.translation.height) / z) / max(1, oh)
+                            let ow: Double = o.w * Double(size.width), oh: Double = o.h * Double(size.height), z = Double(near), t = inner(d.translation)
+                            let a: Double = (ow + Double(t.width) / z) / max(1, ow), b: Double = (oh + Double(t.height) / z) / max(1, oh)
                             grow(max(a, b), size)
                         }.onEnded { _ in hold = nil; held = nil })
                         .accessibilityLabel("大きさを変える")
                 }
                 .position(x: (v.x + v.w / 2) * size.width, y: (v.y + v.h / 2) * size.height)
                 .gesture(DragGesture(coordinateSpace: .global).onChanged { d in
-                    let o = hold ?? v; hold = o
-                    let dx: Double = Double(d.translation.width) / Double(near * size.width), dy: Double = Double(d.translation.height) / Double(near * size.height)
+                    let o = hold ?? v, t = inner(d.translation); hold = o
+                    let dx: Double = Double(t.width) / Double(near * size.width), dy: Double = Double(t.height) / Double(near * size.height)
                     move(snap(o.x + dx, o.w), snap(o.y + dy, o.h))
                 }.onEnded { _ in hold = nil })
         }
@@ -532,8 +547,8 @@ private struct LayerTimeline: View {
         return HStack(spacing: 0) { ForEach(0..<count, id: \.self) { k in Color.clear.frame(width: max(0, min(wide, w - Double(k) * wide)), height: 1).id("p\(k)") } }.allowsHitTesting(false)
     }
 
-    private func color(_ k: ObjectKind) -> Color { switch k { case .movie: return .blue; case .image: return .green; case .text: return .orange; case .shape: return .purple; case .cross: return .pink } }
-    private func icon(_ k: ObjectKind) -> String { switch k { case .movie: return "film"; case .image: return "photo"; case .text: return "textformat"; case .shape: return "square.on.circle"; case .cross: return "arrow.right.and.line.vertical.and.arrow.left" } }
+    private func color(_ k: ObjectKind) -> Color { switch k { case .movie: return .blue; case .image: return .green; case .text: return .orange; case .shape: return .purple; case .cross: return .pink; case .group: return .teal } }
+    private func icon(_ k: ObjectKind) -> String { switch k { case .movie: return "film"; case .image: return "photo"; case .text: return "textformat"; case .shape: return "square.on.circle"; case .cross: return "arrow.right.and.line.vertical.and.arrow.left"; case .group: return "square.stack.3d.up" } }
     private func near(_ b: Double) -> Double { grid > 0 ? (b / grid).rounded() * grid : b }
 
     @ViewBuilder private func block(_ o: VisualObject) -> some View {
@@ -629,12 +644,14 @@ struct ObjectSheet: View {
                 case .movie: film(o)
                 case .image: EmptyView()
                 case .cross: CrossSection(editor: editor, id: id)
+                case .group: GroupSection(editor: editor, id: id)
                 }
                 if o.kind != .cross {
-                    place(o)
+                    if o.kind != .group { place(o) }
                     MotionSection(title: "出だしの動き", note: "現れた瞬間はこの状態で、決めた時間をかけて元の位置に戻ります", motion: bind(\.video.motion))
                     KeySection(editor: editor, id: id)
-                    LookSection(look: bind(\.video.look))
+                    if o.kind != .group { LookSection(look: bind(\.video.look)) }
+                    SmearSection(look: bind(\.video.look))
                     FilterSection(look: bind(\.video.look))
                     MotionSection(title: "消えるときの動き", note: "終わりの手前から、決めた時間をかけてこの状態になって消えます", motion: bind(\.leave))
                 }
@@ -815,7 +832,7 @@ private struct KeySection: View {
     var body: some View {
         let keys = o.keys(part), t = now, here = keys.first { abs($0.at - t) < 0.02 }, before = keys.lastIndex { $0.at <= t + 0.02 }
         Section {
-            Picker("項目", selection: $part) { ForEach(Part.each) { q in Text(o.has(q) ? "\(q.label)（キー\(o.keys(q).count)個）" : q.label).tag(q) } }
+            Picker("項目", selection: $part) { ForEach(Part.fit(o.kind)) { q in Text(o.has(q) ? "\(q.label)（キー\(o.keys(q).count)個）" : q.label).tag(q) } }
             HStack {
                 Button("前へ", systemImage: "chevron.left") { if let k = keys.last(where: { $0.at < t - 0.02 }) { go(k.at) } }.disabled(!keys.contains { $0.at < t - 0.02 })
                 Spacer()
@@ -850,7 +867,7 @@ private struct KeySection: View {
             Knob(title: "奥行き", value: bind(\.z), range: -1000...4000, format: "%.0f")
         case .size:
             Knob(title: "拡大率（倍）", value: bind(\.scale), range: 0.01...8, format: "%.2f")
-            Knob(title: "横だけの伸び（倍）", value: bind(\.wide), range: 0.05...5, format: "%.2f")
+            if o.kind != .group { Knob(title: "横だけの伸び（倍）", value: bind(\.wide), range: 0.05...5, format: "%.2f") }
         case .turn: Knob(title: "回転（度）", value: bind(\.turn), range: -1080...1080, format: "%.0f")
         case .skew:
             Knob(title: "X傾斜（度）", value: bind(\.skewX), range: -85...85)
@@ -962,6 +979,7 @@ struct TrackVideoSheet: View {
                 }
                 MotionSection(title: "出だしの動き", note: "音が鳴った瞬間はこの状態で映り、決めた時間をかけて元の位置に戻ります", motion: bind(\.motion))
                 LookSection(look: bind(\.look))
+                SmearSection(look: bind(\.look))
                 FilterSection(look: bind(\.look))
                 Section("位置と大きさ") {
                     HStack {

@@ -69,27 +69,64 @@ final class Still {
                 return s.filtered(look.chain, box: box, unit: fine * ch / 1080, limit: Int(min(3200, max(most, 1.5 * max(cw, ch) * fine))), age: l.age, rest: l.rest)
             }()
             let clip = v.clip ? [(v.x * cw).rounded(), (v.y * ch).rounded(), ((v.x + v.w) * cw).rounded(), ((v.y + v.h) * ch).rounded()] : [0, 0, cw, ch]
-            func put(_ s: Still, _ l: Layer, _ alpha: Double, _ blend: Blend) {
-                // 縮めて取り込んだ映像に合わせて座標を直す
-                guard let g = l.place(sw, sh, cw, ch) else { return }
+            /// 縮めて取り込んだ映像に合わせて直した、置き方
+            func grid(_ l: Layer) -> (m: [Double], box: [Double])? {
+                guard let g = l.place(sw, sh, cw, ch) else { return nil }
                 var m = [g.m[0] * kx, g.m[1] * kx, g.m[2] * kx, g.m[3] * ky, g.m[4] * ky, g.m[5] * ky]
-                var box = [g.box[0] * kx, g.box[1] * ky, g.box[2] * kx, g.box[3] * ky]; let d = image, i = s.image
-                if let fx { m[2] += fx.1; m[5] += fx.2; box = [0, 0, Double(s.w), Double(s.h)] }
-                guard box[2] > box[0], box[3] > box[1] else { return }
-                if threads <= 1 { kp_draw(d, i, m, box, clip, alpha, blend.number, 0, 1) }
-                else { DispatchQueue.concurrentPerform(iterations: threads) { n in kp_draw(d, i, m, box, clip, alpha, blend.number, Int32(n), Int32(threads)) } }
+                var box = [g.box[0] * kx, g.box[1] * ky, g.box[2] * kx, g.box[3] * ky]
+                if let fx { m[2] += fx.1; m[5] += fx.2; box = [0, 0, Double(fx.0.w), Double(fx.0.h)] }
+                return box[2] > box[0] && box[3] > box[1] ? (m, box) : nil
             }
-            let nx = max(1, min(9, look.across)), ny = max(1, min(9, look.down)), a = l.turn * .pi / 180
-            var spots: [Layer] = []
-            for j in 0..<ny { for i in 0..<nx {
-                var n = l; let px = (Double(i) - Double(nx - 1) / 2) * l.scale * l.wide * v.w * cw, py = (Double(j) - Double(ny - 1) / 2) * l.scale * v.h * ch, (ox, oy) = l.lean(px, py)
-                n.dx += (ox * cos(a) - oy * sin(a)) / (v.w * cw); n.dy += (ox * sin(a) + oy * cos(a)) / (v.h * ch); spots.append(n)
-            } }
-            if look.shadow {
-                let dark = (fx?.0 ?? s).shade()
-                for n in spots { var q = n; q.dx += look.shadowX * ch / (v.w * cw); q.dy += look.shadowY / v.h; put(dark, q, l.opacity * look.shadowAlpha, .normal) }
+            func put(_ s: Still, _ l: Layer, _ alpha: Double, _ blend: Blend) {
+                guard alpha > 0.002, let g = grid(l) else { return }
+                let d = image, i = s.image
+                if threads <= 1 { kp_draw(d, i, g.m, g.box, clip, alpha, blend.number, 0, 1) }
+                else { DispatchQueue.concurrentPerform(iterations: threads) { n in kp_draw(d, i, g.m, g.box, clip, alpha, blend.number, Int32(n), Int32(threads)) } }
             }
-            for n in spots { put(fx?.0 ?? s, n, l.opacity, look.blend) }
+            let nx = max(1, min(9, look.across)), ny = max(1, min(9, look.down))
+            /// 並べる分も含めた置き場所
+            func spots(_ l: Layer) -> [Layer] {
+                let a = l.turn * .pi / 180; var out: [Layer] = []
+                for j in 0..<ny { for i in 0..<nx {
+                    var n = l; let px = (Double(i) - Double(nx - 1) / 2) * l.scale * l.wide * v.w * cw, py = (Double(j) - Double(ny - 1) / 2) * l.scale * v.h * ch, (ox, oy) = l.lean(px, py)
+                    n.dx += (ox * cos(a) - oy * sin(a)) / (v.w * cw); n.dy += (ox * sin(a) + oy * cos(a)) / (v.h * ch); out.append(n)
+                } }
+                return out
+            }
+            func cast(_ n: Layer) -> Layer { var q = n; q.dx += look.shadowX * ch / (v.w * cw); q.dy += look.shadowY / v.h; return q }
+            let top = fx?.0 ?? s, dark = look.shadow ? top.shade() : nil
+            func scene(_ l: Layer) {
+                let all = spots(l)
+                if let dark { for n in all { put(dark, cast(n), l.opacity * look.shadowAlpha, .normal) } }
+                for n in all { put(top, n, l.opacity, look.blend) }
+            }
+            if !l.path.isEmpty {
+                // 置き方を変えて何度も描き、重さに合わせて平均する。描く範囲だけを取り分けておく
+                var r = [cw, ch, 0, 0]
+                for q in l.path { for n in spots(q).flatMap({ dark == nil ? [$0] : [$0, cast($0)] }) {
+                    guard let g = grid(n) else { continue }
+                    let m = g.m, det = m[0] * m[4] - m[1] * m[3]
+                    guard abs(det) > 1e-12 else { continue }
+                    for (bx, by) in [(g.box[0], g.box[1]), (g.box[2], g.box[1]), (g.box[0], g.box[3]), (g.box[2], g.box[3])] {
+                        let u = bx - m[2], w = by - m[5], x = (u * m[4] - w * m[1]) / det, y = (w * m[0] - u * m[3]) / det
+                        r[0] = min(r[0], x); r[1] = min(r[1], y); r[2] = max(r[2], x); r[3] = max(r[3], y)
+                    }
+                } }
+                let x0 = Int32(max(0, max(r[0] - 2, clip[0]))) & ~1, y0 = Int32(max(0, max(r[1] - 2, clip[1]))) & ~1, x1 = Int32(min(cw, min(r[2] + 3, clip[2] + 1))) & ~1, y1 = Int32(min(ch, min(r[3] + 3, clip[3] + 1))) & ~1
+                if x1 > x0, y1 > y0 {
+                    let n = Int(x1 - x0) * Int(y1 - y0) * 3 / 2; var back = [UInt8](repeating: 0, count: n), sum = [UInt32](repeating: 0, count: n), left: UInt32 = 65536
+                    let total = max(1e-9, l.fade.reduce(0, +))
+                    kp_keep(image, x0, y0, x1, y1, &back)
+                    for (i, q) in l.path.enumerated() {
+                        let w = i == l.path.count - 1 ? left : min(left, UInt32((l.fade[i] / total * 65536).rounded())); left -= w
+                        if w == 0 { continue }
+                        scene(q); kp_gather(image, x0, y0, x1, y1, w, &sum); kp_back(image, x0, y0, x1, y1, back)
+                    }
+                    kp_settle(image, x0, y0, x1, y1, sum)
+                }
+                if !l.ghost { continue }
+            }
+            scene(l)
         }
     }
 }

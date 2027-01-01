@@ -31,6 +31,7 @@ extension VisualObject {
         if kw != 1 || kh != 1 {
             if let i = key(.size) { keys[i].pose.scale *= kh; keys[i].pose.wide *= kw / kh }
             else if kind == .text { resize(kw != 1 ? kw : kh) }
+            else if kind == .group { let k = kw != 1 ? kw : kh; video.x -= video.w * (k - 1) / 2; video.y -= video.h * (k - 1) / 2; video.w *= k; video.h *= k }
             else { video.x -= video.w * (kw - 1) / 2; video.w *= kw; video.y -= video.h * (kh - 1) / 2; video.h *= kh }
         }
         if n.x != old.x || n.y != old.y || n.z != old.z {

@@ -28,6 +28,11 @@ void kp_bend(kp_image s, const kp_warp *k, int step, kp_image d, int index, int 
 void kp_glitch(kp_image s, const float *rows, int count, const float *cells, int across, int down, const float *tint, kp_image d, int index, int parts);
 /// 色に透明度を掛けたRGBAを取り込む
 void kp_alpha(const uint8_t *rgba, int stride, kp_image d);
+/// 画面の一部（座標は偶数）を取り分ける・戻す・重さを掛けて足し込む・足したものを書き戻す。重さの合計は65536
+void kp_keep(kp_image d, int x0, int y0, int x1, int y1, uint8_t *to);
+void kp_back(kp_image d, int x0, int y0, int x1, int y1, const uint8_t *from);
+void kp_gather(kp_image d, int x0, int y0, int x1, int y1, uint32_t weight, uint32_t *sum);
+void kp_settle(kp_image d, int x0, int y0, int x1, int y1, const uint32_t *sum);
 /// 2つの波形の似ている度合い
 void kv_dot(const float *a, const float *b, int n, float *out);
 void kp_rgba(kp_image s, uint8_t *out, int stride);

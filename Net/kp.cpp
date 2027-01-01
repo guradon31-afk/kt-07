@@ -7,6 +7,15 @@
 void kp_fill(kp_image d, uint8_t y, uint8_t u, uint8_t v) {
     size_t n = size_t(d.w) * d.h; memset(d.y, y, n); memset(d.u, u, n / 4); memset(d.v, v, n / 4);
 }
+template <class F> static void part(kp_image d, int x0, int y0, int x1, int y1, F f) {
+    size_t at = 0;
+    for (int y = y0; y < y1; y++, at += size_t(x1 - x0)) f(d.y + size_t(y) * d.w + x0, x1 - x0, at);
+    for (uint8_t *p : {d.u, d.v}) for (int y = y0 / 2; y < y1 / 2; y++, at += size_t(x1 - x0) / 2) f(p + size_t(y) * (d.w / 2) + x0 / 2, (x1 - x0) / 2, at);
+}
+void kp_keep(kp_image d, int x0, int y0, int x1, int y1, uint8_t *to) { part(d, x0, y0, x1, y1, [&](uint8_t *p, int n, size_t at) { memcpy(to + at, p, size_t(n)); }); }
+void kp_back(kp_image d, int x0, int y0, int x1, int y1, const uint8_t *from) { part(d, x0, y0, x1, y1, [&](uint8_t *p, int n, size_t at) { memcpy(p, from + at, size_t(n)); }); }
+void kp_gather(kp_image d, int x0, int y0, int x1, int y1, uint32_t weight, uint32_t *sum) { part(d, x0, y0, x1, y1, [&](uint8_t *p, int n, size_t at) { uint32_t *s = sum + at; for (int i = 0; i < n; i++) s[i] += p[i] * weight; }); }
+void kp_settle(kp_image d, int x0, int y0, int x1, int y1, const uint32_t *sum) { part(d, x0, y0, x1, y1, [&](uint8_t *p, int n, size_t at) { const uint32_t *s = sum + at; for (int i = 0; i < n; i++) p[i] = uint8_t((s[i] + 32768) >> 16); }); }
 void kp_size(int w, int h, int k, int turn, int *dw, int *dh) {
     int a = std::max(2, (w >> k) & ~1), b = std::max(2, (h >> k) & ~1);
     if (turn & 1) std::swap(a, b);

@@ -188,12 +188,13 @@ struct Layer: Equatable {
     var skewX = 0.0, skewY = 0.0
     var reveal: Double?             // 1文字ずつ出している途中の時刻
     var age = 0.0, rest = 0.0       // 時間で変わる効果のための、始まってからと終わりまでの秒
+    var path: [Layer] = [], fade: [Double] = [], ghost = false       // 動きの尾。新しい順の置き方と、それぞれの重さ
     var warp: Warp?                 // 場面の切り替え。ここまでに描いた画面をゆがませる
 
     /// 画面全体を隙間なく覆っているか
     var covers: Bool {
         let v = video, e = 1e-6
-        return object == nil && !v.look.opens && wide >= 1 && v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && skewX == 0 && skewY == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
+        return object == nil && path.isEmpty && !v.look.opens && wide >= 1 && v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && skewX == 0 && skewY == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
     }
 
     mutating func pose(_ p: Pose) {
@@ -325,6 +326,7 @@ extension Stage.Row {
 struct Stage {
     struct Row: Equatable { var id: UUID; var video: TrackVideo; var cues: [Cue]; var object: VisualObject?; var times: [Double] = [] }
     var rows: [Row] = []
+    var groups: [Row] = []      // グループ制御。奥から順
     var settings: VideoSettings
     var length: Double          // 最後の音が終わる時刻
 
@@ -342,6 +344,7 @@ struct Stage {
         }
         for o in p.objects { if let c = p.cue(o) { var v = o.video; v.order = o.layer; rows.append(Row(id: o.id, video: v, cues: [c], object: o, times: o.keys.map { p.seconds(o.beat + $0.at) })) } }
         rows = rows.enumerated().sorted { ($0.element.video.order, $0.offset) < ($1.element.video.order, $1.offset) }.map(\.element)
+        groups = rows.filter { $0.object?.kind == .group }; rows.removeAll { $0.object?.kind == .group }
         length = rows.flatMap(\.cues).map(\.note).max() ?? 0
     }
     func cue(_ r: Row, _ t: Double) -> Cue? {
@@ -352,14 +355,23 @@ struct Stage {
         return t < c.end ? c : nil
     }
     /// 奥から順に。完全に隠れるものは省く
-    func layers(_ t: Double) -> [Layer] {
-        let all = every(t)
+    func layers(_ t: Double, smears: Int = 64) -> [Layer] {
+        let all = every(t, smears)
         guard let k = all.lastIndex(where: \.covers) else { return all }
         return Array(all[k...])
     }
-    private func every(_ t: Double) -> [Layer] {
+    private func every(_ t: Double, _ most: Int) -> [Layer] {
         rows.compactMap { r in
             guard let c = cue(r, t) else { return nil }
+            if r.object?.kind == .cross { return form(r, c, t) }
+            let g = groups.isEmpty ? [] : owners(r.object?.layer ?? 0, track: r.object == nil, t)
+            var l = placed(r, c, g, t)
+            drag(&l, r, c, g, t, most)
+            return l.opacity > 0.002 || l.path.contains { $0.opacity > 0.002 } ? l : nil
+        }
+    }
+    /// 時刻 t での形。グループの分は含まない
+    func form(_ r: Row, _ c: Cue, _ t: Double) -> Layer {
             var l = Layer(track: r.id, media: c.media, time: c.source(t), video: r.video)
             if let o = r.object, o.kind == .cross { l.object = o; l.warp = o.cross.warp((t - c.start) / max(1e-6, c.end - c.start), at: t - c.start); return l }
             (l.flipX, l.flipY) = r.video.flip.at(c.index)
@@ -383,8 +395,7 @@ struct Stage {
             }
             let (sx, sy) = r.video.look.shake(t)
             if r.video.w > 0, r.video.h > 0 { l.dx += sx / r.video.w; l.dy += sy / r.video.h }
-            return l.opacity > 0.002 ? l : nil
-        }
+            return l
     }
 }
 

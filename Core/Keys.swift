@@ -21,6 +21,8 @@ enum Part: String, Codable, CaseIterable, Identifiable {
     case all, move, size, turn, skew, clear, frame, blur
     var id: String { rawValue }
     static let each: [Part] = [.move, .size, .turn, .skew, .clear, .frame, .blur]
+    /// その種類のものに意味のある項目
+    static func fit(_ k: ObjectKind?) -> [Part] { k == .group ? [.move, .size, .turn, .clear, .blur] : each }
     var label: String {
         switch self { case .all: return "全部"; case .move: return "位置"; case .size: return "大きさ"; case .turn: return "回転"; case .skew: return "傾斜"; case .clear: return "不透明度"; case .frame: return "枠の中"; case .blur: return "ぼかし" }
     }
@@ -156,6 +158,7 @@ struct Look: Codable, Equatable {
     var shakeX = 0.0, shakeY = 0.0, shakeRate = 20.0
     var across = 1, down = 1                // 並べる数
     var filters: [Filter]?                  // 上から順に重ねがけする効果
+    var smear: Smear?                       // 動きの尾（モーションブラー）
     var chain: [Filter] { (filters ?? []).filter(\.on) }
     /// 画素の計算が要るか
     var paints: Bool { bright != 0 || contrast != 1 || saturation != 1 || hue != 0 || mono || blur > 0 || mosaic > 0 || key }
