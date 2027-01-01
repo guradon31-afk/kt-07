@@ -159,7 +159,10 @@ struct VideoSettings: Codable, Equatable {
     var clear: Bool?                // 背景を透明にする
     var output: Output?             // 書き出す形
     var gif: GifShape?
+    var last: Int?                  // 最終フレーム（1から数える）。なければ映像と音の終わりまで
     var format: Output { output ?? .mp4 }
+    /// 長さを、書き出すコマの数に直す。コマの真ん中の時刻が終わりを過ぎるものは数えない
+    static func frames(_ seconds: Double, _ fps: Int) -> Int { max(1, Int((seconds * Double(fps) - 0.5 - 1e-6).rounded(.up))) }
 
     static let sizes: [(name: String, w: Int, h: Int)] = [
         ("横長 フルHD", 1920, 1080), ("横長 HD", 1280, 720), ("横長 2.5K", 2560, 1440), ("横長 4K", 3840, 2160),
@@ -185,7 +188,8 @@ struct GifShape: Codable, Equatable {
     var dither = true, loop = true
     static let rates = [10, 15, 20, 25, 33, 50]
     /// i コマ目を見せる長さ（1/100秒）。端数は次へ繰り越し、全体の速さをずらさない
-    static func delay(_ i: Int, _ fps: Int) -> Int32 { let d = 100.0 / Double(max(1, fps)); return Int32((Double(i + 1) * d).rounded() - (Double(i) * d).rounded()) }
+    static func delay(_ i: Int, _ fps: Int) -> Int32 { delay(i, step: 1 / Double(max(1, fps))) }
+    static func delay(_ i: Int, step: Double) -> Int32 { let d = 100 * step; return Int32((Double(i + 1) * d).rounded() - (Double(i) * d).rounded()) }
 }
 
 // MARK: 音符から映像の出番を作る

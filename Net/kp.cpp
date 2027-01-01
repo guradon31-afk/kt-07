@@ -179,7 +179,7 @@ void reach(float *f, int n, int st, std::vector<float> &g, std::vector<float> &z
     k = 0; for (int q = 0; q < n; q++) { while (z[size_t(k) + 1] < float(q)) k++; const int r = v[size_t(k)]; f[q * st] = g[size_t(r)] + float(q - r) * (q - r); }
 }
 struct Solid {
-    const kp_image &s; const kp_block &b; const uint8_t *half;
+    const kp_image &s; const kp_block &b;
     static float pick(const uint8_t *s, int w, int h, double u, double v) {
         const float x = std::max(0.f, std::min(float(w - 1), float(u))), y = std::max(0.f, std::min(float(h - 1), float(v))); const int i = std::min(int(x), std::max(0, w - 2)), j = std::min(int(y), std::max(0, h - 2)); const float p = x - float(i), q = y - float(j);
         const uint8_t *r = s + size_t(j) * w + i, *e = h > 1 ? r + w : r; const int n = w > 1 ? 1 : 0; const float t = float(r[0]) + float(r[n] - r[0]) * p, o = float(e[0]) + float(e[n] - e[0]) * p; return t + (o - t) * q;
@@ -192,42 +192,59 @@ struct Solid {
         const float *r = b.edge + size_t(j) * b.ew + i, t = r[0] + (r[1] - r[0]) * p, o = r[b.ew] + (r[b.ew + 1] - r[b.ew]) * p;
         return std::max(d, (t + (o - t) * q) * float(b.step) + ((cx != x || cy != y) ? float(std::hypot(x - cx, y - cy) * b.step) : 0.f));
     }
+    double ex = 0, ey = 0, dir[6]; bool within = false;     // カメラの位置（板の上での座標）、画面の点→視線の向き、カメラが2つの面の間にいるか
+    Solid(const kp_image &s, const kp_block &b, double W, double H) : s(s), b(b) {
+        // 視線は、どの点でも同じカメラの位置から出る。2つの面の式の差から、その位置を求める
+        const double *m = b.near, *r = b.rear; double most = -1, wa = 0, wb = 0;
+        for (auto &q : {std::pair<double, double>{W / 2, H / 2}, {0, 0}, {W, 0}, {0, H}, {W, H}}) {
+            const double X = q.first, Y = q.second, p = m[6] * X + m[7] * Y + m[8], o = r[6] * X + r[7] * Y + r[8], d = std::abs(p - o); if (d <= most) continue;
+            most = d; wa = p; wb = o; if (d > 0) { ex = ((m[0] - r[0]) * X + (m[1] - r[1]) * Y + m[2] - r[2]) / (p - o); ey = ((m[3] - r[3]) * X + (m[4] - r[4]) * Y + m[5] - r[5]) / (p - o); }
+        }
+        within = wa * wb <= 0; const double *k = std::abs(wa) < std::abs(wb) ? m : r;
+        for (int i = 0; i < 3; i++) { dir[i] = k[i] - ex * k[6 + i]; dir[3 + i] = k[3 + i] - ey * k[6 + i]; }
+    }
     /// 画面の点の色と濃さ。col が真なら色の面
     bool at(double X, double Y, bool col, float *out, float &cover) const {
-        const double *m = b.near, *r = b.rear, wa = m[6] * X + m[7] * Y + m[8], wb = r[6] * X + r[7] * Y + r[8];
-        const bool face = wa >= wb; if (!(face ? wa : wb) || (face ? wa : wb) <= 0 || (face ? wa : wb) > 0.0625) return false;
-        if (!face) std::swap(m, r);                         // 近い方の面から入る
-        const double w = face ? wa : wb, e = face ? wb : wa, i = 1 / w, u = (m[0] * X + m[1] * Y + m[2]) * i, v = (m[3] * X + m[4] * Y + m[5]) * i;
-        const double ux = (m[0] - u * m[6]) * i, uy = (m[1] - u * m[7]) * i, vx = (m[3] - v * m[6]) * i, vy = (m[4] - v * m[7]) * i, gu = std::max(1e-9, std::hypot(ux, uy)), gv = std::max(1e-9, std::hypot(vx, vy));
+        const double *m = b.near, *r = b.rear, wa = m[6] * X + m[7] * Y + m[8], wb = r[6] * X + r[7] * Y + r[8], top = std::max(wa, wb), low = std::min(wa, wb);
+        const bool face = wa >= wb; if (!within && top <= 0) return false;
+        const double du = dir[0] * X + dir[1] * Y + dir[2], dv = dir[3] * X + dir[4] * Y + dir[5];      // 奥へ1進む間の、板の上での動き
+        // 視線が厚みの中にある区間。カメラが2つの面の間にいるとき（ほぼ真横から見るとき）は、目の前から始まる
+        double z0 = within ? 16 : std::max(16.0, 1 / top), z1 = within ? (top > 1e-6 ? 1 / top : 1e6) : (low > 1e-6 ? 1 / low : 1e6); if (z1 <= z0) return false;
         float c0 = 0, c1 = 0, a = 0;
-        // 表の面
-        const double cu = std::min(1.0, std::min(u - b.box[0], b.box[2] - u) / gu + 0.5), cv = std::min(1.0, std::min(v - b.box[1], b.box[3] - v) / gv + 0.5);
-        if (cu > 0 && cv > 0) {
-            const double wide = std::max(std::hypot(ux, vx), std::hypot(uy, vy)); const int n = wide < 1.5 ? 1 : std::min(4, int(std::ceil(wide))); float sum = 0, A = 0, B = 0;
-            for (int j = 0; j < n; j++) for (int k = 0; k < n; k++) {
-                const double p = (k + 0.5) / n - 0.5, q = (j + 0.5) / n - 0.5, su = u + ux * p + uy * q, sv = v + vx * p + vy * q; const float g = s.a ? pick(s.a, s.w, s.h, su - 0.5, sv - 0.5) / 255 : 1; sum += g;
-                if (col) { A += g * pick(s.u, s.w / 2, s.h / 2, su / 2 - 0.5, sv / 2 - 0.5); B += g * pick(s.v, s.w / 2, s.h / 2, su / 2 - 0.5, sv / 2 - 0.5); } else A += g * pick(s.y, s.w, s.h, su - 0.5, sv - 0.5);
-            }
-            if (sum > 0) { c0 = A / sum; c1 = B / sum; a = sum / float(n * n) * float(cu * cv); if (b.face) lit(c0, c1, col, float(b.light[2] * (face ? 1 : -1))); }
-        }
-        if (a < 0.996f && e > 0) {
-            // 側面。裏の面に出るまで、ふちまでの距離の分ずつ進む
-            const double ie = 1 / e, du = (r[0] * X + r[1] * Y + r[2]) * ie - u, dv = (r[3] * X + r[4] * Y + r[5]) * ie - v, L = std::hypot(du, dv); double t0 = 0, t1 = 1;
-            const double g = std::max(0.5 * (gu + gv), 1e-6), pad = g + 1;
-            auto cut = [&](double p, double d, double lo, double hi) { if (std::abs(d) < 1e-12) { if (p < lo || p > hi) t1 = -1; return; } double x = (lo - p) / d, y = (hi - p) / d; if (x > y) std::swap(x, y); t0 = std::max(t0, x); t1 = std::min(t1, y); };
-            cut(u, du, b.box[0] - pad, b.box[2] + pad); cut(v, dv, b.box[1] - pad, b.box[3] + pad);
-            if (t1 > t0) {
-                // 遠近があるので、進む割合と画面1画素の大きさが少しずつ変わる。大きさは面どうしの間でならす
-                float least = 1e9f; double hit = -1, best = t0; const double fine = std::max(0.3, 0.35 * g); double t = t0;
-                for (int n = 0; n < 400; n++) {
-                    const float d = far(u + du * t, v + dv * t); if (d < least) { least = d; best = t; }
-                    if (d <= 0 && hit < 0) hit = t;
-                    if (d <= float(-0.5 * g) || t >= t1) break;
-                    t = L < 1e-9 ? t1 : std::min(t1, t + std::max(std::abs(double(d)) * 0.95, fine) / L);
+        if (!within && top <= 0.0625) {
+            if (!face) std::swap(m, r);                     // 近い方の面
+            const double i = 1 / top, u = (m[0] * X + m[1] * Y + m[2]) * i, v = (m[3] * X + m[4] * Y + m[5]) * i;
+            const double ux = (m[0] - u * m[6]) * i, uy = (m[1] - u * m[7]) * i, vx = (m[3] - v * m[6]) * i, vy = (m[4] - v * m[7]) * i, gu = std::max(1e-9, std::hypot(ux, uy)), gv = std::max(1e-9, std::hypot(vx, vy));
+            const double cu = std::min(1.0, std::min(u - b.box[0], b.box[2] - u) / gu + 0.5), cv = std::min(1.0, std::min(v - b.box[1], b.box[3] - v) / gv + 0.5);
+            if (cu > 0 && cv > 0) {
+                // 寝かせて見る向きには細かく取る
+                const int nx = std::max(1, std::min(8, int(std::ceil(std::hypot(ux, vx) - 0.5)))), ny = std::max(1, std::min(8, int(std::ceil(std::hypot(uy, vy) - 0.5)))); float sum = 0, A = 0, B = 0;
+                for (int j = 0; j < ny; j++) for (int k = 0; k < nx; k++) {
+                    const double p = (k + 0.5) / nx - 0.5, q = (j + 0.5) / ny - 0.5, su = u + ux * p + uy * q, sv = v + vx * p + vy * q; if (su < b.box[0] || sv < b.box[1] || su > b.box[2] || sv > b.box[3]) continue;
+                    const float g = s.a ? pick(s.a, s.w, s.h, su - 0.5, sv - 0.5) / 255 : 1; sum += g;
+                    if (col) { A += g * pick(s.u, s.w / 2, s.h / 2, su / 2 - 0.5, sv / 2 - 0.5); B += g * pick(s.v, s.w / 2, s.h / 2, su / 2 - 0.5, sv / 2 - 0.5); } else A += g * pick(s.y, s.w, s.h, su - 0.5, sv - 0.5);
                 }
-                const float k = std::max(0.f, std::min(1.f, 0.5f - least / float(g)));
+                if (sum > 0) { c0 = A / sum; c1 = B / sum; a = sum / float(nx * ny) * (nx * ny > 1 ? 1.f : float(cu * cv)); if (b.face) lit(c0, c1, col, float(b.light[2] * (face ? 1 : -1))); }
+            }
+        }
+        if (a < 0.996f) {
+            // 側面。もう一方の面に出るまで、ふちまでの距離の分ずつ進む
+            const double L = std::hypot(du, dv), sx = L > 1e-12 ? du / L : 1, sy = L > 1e-12 ? dv / L : 0;
+            // 画面で1画素ずれたときの、視線の横へのずれ。奥ほど広がる
+            const double grow = std::max(1e-9, std::hypot(dir[0] * sy - dir[3] * sx, dir[1] * sy - dir[4] * sx)); double t0 = z0, t1 = z1; const double pad = grow * std::min(z1, 20000.0) + 2;
+            auto cut = [&](double p, double d, double lo, double hi) { if (std::abs(d) < 1e-15) { if (p < lo || p > hi) t1 = -1; return; } double x = (lo - p) / d, y = (hi - p) / d; if (x > y) std::swap(x, y); t0 = std::max(t0, x); t1 = std::min(t1, y); };
+            cut(ex, du, b.box[0] - pad, b.box[2] + pad); cut(ey, dv, b.box[1] - pad, b.box[3] + pad);
+            if (t1 > t0) {
+                float least = 1e9f; double hit = -1, best = t0, t = t0;       // least は、その場所の1画素の大きさで割った距離
+                for (int n = 0; n < 500; n++) {
+                    const double g = std::max(1e-6, grow * t); const float d = far(ex + du * t, ey + dv * t), q = float(d / g); if (q < least) { least = q; best = t; }
+                    if (d <= 0 && hit < 0) hit = t;
+                    if (q <= -0.5f || t >= t1) break;
+                    t = L < 1e-9 ? t1 : std::min(t1, t + std::max(std::abs(double(d)) * 0.95, std::max(0.3, 0.35 * g)) / L);
+                }
+                const float k = std::max(0.f, std::min(1.f, 0.5f - least));
                 if (k > 0) {
-                    const double h = hit >= 0 ? hit : best, x = u + du * h, y = v + dv * h, q = b.edge ? b.step * 5 : 1; double nx = 0, ny = 0; static const double RING[12][2] = {{1, 0}, {.8660254, .5}, {.5, .8660254}, {0, 1}, {-.5, .8660254}, {-.8660254, .5}, {-1, 0}, {-.8660254, -.5}, {-.5, -.8660254}, {0, -1}, {.5, -.8660254}, {.8660254, -.5}}; for (auto &e : RING) { const double f = far(x + e[0] * q, y + e[1] * q); nx += e[0] * f; ny += e[1] * f; } const double l = std::max(1e-9, std::hypot(nx, ny)); nx /= l; ny /= l;
+                    const double h = hit >= 0 ? hit : best, x = ex + du * h, y = ey + dv * h, q = b.edge ? b.step * 5 : 1; double nx = 0, ny = 0; static const double RING[12][2] = {{1, 0}, {.8660254, .5}, {.5, .8660254}, {0, 1}, {-.5, .8660254}, {-.8660254, .5}, {-1, 0}, {-.8660254, -.5}, {-.5, -.8660254}, {0, -1}, {.5, -.8660254}, {.8660254, -.5}}; for (auto &e : RING) { const double f = far(x + e[0] * q, y + e[1] * q); nx += e[0] * f; ny += e[1] * f; } const double l = std::max(1e-9, std::hypot(nx, ny)); nx /= l; ny /= l;
                     float p0, p1 = 0;
                     if (b.tint) { p0 = float(col ? b.cu : b.cy); p1 = float(b.cv); }
                     else { const double in = 1.5, su = std::max(b.box[0] + 0.5, std::min(b.box[2] - 0.5, x - nx * in)), sv = std::max(b.box[1] + 0.5, std::min(b.box[3] - 0.5, y - ny * in)); if (col) { p0 = pick(s.u, s.w / 2, s.h / 2, su / 2 - 0.5, sv / 2 - 0.5); p1 = pick(s.v, s.w / 2, s.h / 2, su / 2 - 0.5, sv / 2 - 0.5); } else p0 = pick(s.y, s.w, s.h, su - 0.5, sv - 0.5); }
@@ -256,7 +273,7 @@ void kp_field(const uint8_t *a, int w, int h, int k, double level, float *out, i
     for (size_t i = 0; i < n; i++) out[i] = std::sqrt(out[i]) - std::sqrt(in[i]);
 }
 void kp_solid(kp_image d, kp_image s, const kp_block *b, int index, int count) {
-    const Solid k{s, *b, nullptr}; const int r0 = b->area[1] / 2, r1 = b->area[3] / 2, a = r0 + (r1 - r0) * index / count, e = r0 + (r1 - r0) * (index + 1) / count; float p[2], c;
+    const Solid k(s, *b, d.w, d.h); const int r0 = b->area[1] / 2, r1 = b->area[3] / 2, a = r0 + (r1 - r0) * index / count, e = r0 + (r1 - r0) * (index + 1) / count; float p[2], c;
     for (int y = a * 2; y < e * 2; y++) { uint8_t *o = d.y + size_t(y) * d.w; for (int x = b->area[0]; x < b->area[2]; x++) {
         if (!k.at(x + 0.5, y + 0.5, false, p, c)) continue;
         int t = int(p[0] + 0.5f); const int was = o[x]; if (b->blend) { const int q = std::max(0, was - 16), r = std::max(0, t - 16); t = std::min(255, 16 + (b->blend == 1 ? std::min(239, q + r) : b->blend == 2 ? q * r / 219 : q + r - q * r / 219)); }

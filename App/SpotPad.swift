@@ -55,7 +55,7 @@ struct JogBar: View {
     @State private var typing = false
     @State private var text = ""
     private func go(_ f: Int) { editor.go(f); moved() }
-    private var last: Int { max(1, Int((editor.length * editor.fps).rounded(.up))) }
+    private var last: Int { VideoSettings.frames(editor.length, editor.project.video.fps) }
     var body: some View {
         HStack(spacing: 6) {
             NudgeButton(icon: "backward.end.fill", label: "1コマ目へ") { go(0) }

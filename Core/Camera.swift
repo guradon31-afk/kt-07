@@ -123,7 +123,9 @@ extension Stage {
             // 裏へ向かう向き。大きさを変えると厚みも同じだけ変わる
             let n = a.column(2), k = b.depth * l.scale, sun = b.sun, e = b.front ? 0 : -k / 2
             func unit(_ v: [Double]) -> Double { let m = Swift.max(1e-9, sqrt(v.map { $0 * $0 }.reduce(0, +))); return zip(v, sun).map { $0 * $1 }.reduce(0, +) / m }
-            if let x = lens(show(n.map { $0 * e })), let y = lens(show(n.map { $0 * (e + k) })) { l.block = Block(near: x, rear: y, light: [unit(a.column(0)), unit(a.column(1)), -unit(n)], solid: b); l.lens = l.lens ?? x }
+            /// 面がちょうどカメラを通ると式が決まらないので、わずかにずらす
+            func plane(_ at: Double) -> [Double]? { lens(show(n.map { $0 * at })) ?? lens(show(n.map { $0 * (at + 0.003) })) }
+            if let x = plane(e), let y = plane(e + k) { l.block = Block(near: x, rear: y, light: [unit(a.column(0)), unit(a.column(1)), -unit(n)], solid: b); l.lens = l.lens ?? x }
         }
         if l.lens == nil || l.far < -4 * s { l.opacity = 0 }
         return l
@@ -152,6 +154,11 @@ extension Layer {
     }
 }
 extension Project {
+    /// 一番後ろのキーまでのコマ数。そこで始めと同じ絵に戻る動きなら、ちょうど切れ目なくくり返せる
+    var lastKey: Int? {
+        let t = objects.filter { !$0.hidden }.flatMap { o in o.keys.filter { $0.at <= o.length + 1e-6 }.map { seconds(o.beat + $0.at) } }.max()
+        return t.flatMap { $0 > 0 ? Swift.max(1, Int(($0 * Double(video.fps)).rounded())) : nil }
+    }
     /// 立体に置いたものの、画面に見える4つの角（画面に対する割合）と見た目の倍率。平らに置いたものなら nil
     func outline(_ o: VisualObject, at t: Double) -> (points: [(x: Double, y: Double)], scale: Double)? {
         let help = objects.filter { $0.kind == .group || $0.kind == .camera }, aims = Set(help.compactMap { $0.lens?.target })

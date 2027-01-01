@@ -208,6 +208,10 @@ struct VideoView: View {
                 Button("終わりを赤い線に", systemImage: "arrow.left.to.line") { editor.markRange(start: false) }
                 if let o = editor.object(picked) { Button("選んだものの長さにする", systemImage: "arrow.left.and.right") { editor.setRange(o.beat...(o.beat + o.length)) } }
                 if editor.range != nil { Button("範囲を解除", systemImage: "xmark") { editor.setRange(nil) } }
+                Section("最終フレーム" + (editor.project.video.last.map { "：\($0)コマ目" } ?? "：自動")) {
+                    Button("今のコマを最終フレームにする", systemImage: "flag.checkered") { let n = editor.frame + 1; editor.edit { $0.video.last = n } }
+                    if editor.project.video.last != nil { Button("自動に戻す", systemImage: "arrow.uturn.backward") { editor.edit { $0.video.last = nil } } }
+                }
             }.foregroundStyle(editor.range == nil ? Color.accentColor : Color.orange)
             Menu("コマを保存", systemImage: "camera") {
                 Button("今のコマをPNGで保存") { save(true) }
@@ -538,6 +542,13 @@ private struct LayerTimeline: View {
                     let a = CGFloat(r.lowerBound * scale), b = CGFloat(r.upperBound * scale)
                     c.fill(Path(CGRect(x: a, y: 0, width: b - a, height: size.height)), with: .color(.orange.opacity(0.12)))
                     c.fill(Path(CGRect(x: a, y: 0, width: b - a, height: 24)), with: .color(.orange.opacity(0.35)))
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                // 最終フレームの印。これより後ろは書き出さない
+                if let n = p.video.last {
+                    let x = CGFloat(p.beat(Double(n) / Double(max(1, p.video.fps))) * scale)
+                    if x < w { Rectangle().fill(.black.opacity(0.45)).overlay(alignment: .leading) { Rectangle().fill(Color.green).frame(width: 2) }.frame(width: max(2, w - x)).offset(x: x).allowsHitTesting(false) }
                 }
             }
             .contentShape(Rectangle())
@@ -1079,6 +1090,18 @@ struct EaseGraph: View {
 }
 
 /// 画面の大きさと書き出しの設定
+private struct FrameField: View {
+    @Binding var value: Int
+    @State private var text = ""
+    @FocusState private var typing: Bool
+    var body: some View {
+        TextField("コマ", text: $text).keyboardType(.numberPad).multilineTextAlignment(.trailing).monospacedDigit().focused($typing).frame(width: 64)
+            .onAppear { text = String(value) }
+            .onChange(of: text) { _, t in if typing, let n = Int(t), n > 0 { value = n } }
+            .onChange(of: value) { _, v in if !typing { text = String(v) } }
+            .onChange(of: typing) { _, on in if !on { text = String(value) } }
+    }
+}
 struct FilmSheet: View {
     let editor: Editor
     @Environment(\.dismiss) private var dismiss
@@ -1102,6 +1125,7 @@ struct FilmSheet: View {
                     NavigationLink { Form { FrameForm(video: bind(\.self)) }.navigationTitle("画面の大きさと背景") } label: { LabeledContent("画面", value: "\(s.width)×\(s.height)・毎秒\(s.fps)コマ" + (s.clear == true ? "・透明" : "")) }
                     if s.format == .mp4 { press(s) } else if s.format == .gif { gif(s) }
                     else { Section { Picker("音声 AAC kbps", selection: bind(\.encoding.audio)) { ForEach([128, 192, 256, 320], id: \.self) { Text("\($0)").tag($0) } } }.disabled(s.format == .prores) }
+                    ending(s)
                     Section {
                         QuietToggle()
                         if editor.range != nil { Picker("書き出すところ", selection: $part) { Text("全部").tag(false); Text("選んだ範囲（\(editor.rangeText)）").tag(true) } }
@@ -1123,6 +1147,23 @@ struct FilmSheet: View {
             if work.paused { Button("続きから再開") { work.resume() } }
             Button("中止", role: .destructive) { work.cancel() }
         } footer: { Text("この画面を閉じても、ほかのアプリに切り替えても続きます。アプリ一覧からKiteを消すと止まります") }
+    }
+    /// どこで終わるか
+    private func ending(_ s: VideoSettings) -> some View {
+        let fps = Double(max(1, s.fps)), auto = VideoSettings.frames(editor.length, s.fps), n = s.last ?? auto, ranged = part && editor.range != nil
+        func put(_ v: Int?) { editor.edit { $0.video.last = v.map { max(1, min(200_000, $0)) } } }
+        return Section {
+            Picker("終わり方", selection: Binding(get: { s.last != nil }, set: { put($0 ? auto : nil) })) { Text("自動").tag(false); Text("コマを決める").tag(true) }.pickerStyle(.segmented)
+            if s.last != nil {
+                Stepper(value: Binding(get: { n }, set: { put($0) }), in: 1...200_000) {
+                    HStack { Text("最終フレーム"); Spacer(); FrameField(value: Binding(get: { n }, set: { put($0) })); Text("コマ目") }
+                }
+                Button("赤い線のコマ（\(editor.frame + 1)コマ目）にする") { put(editor.frame + 1) }
+                if let k = editor.project.lastKey { Button("最後のキーの直前（\(k)コマ目）にする") { put(k) } }
+            }
+        } header: { Text("最終フレーム") } footer: {
+            Text(ranged ? "今は範囲が選ばれているので、そちらの終わりが優先されます" : s.last == nil ? "映像と音の、遅い方の終わりまで書き出します（GIFは映像の終わりまで）" : String(format: "%d コマ目まで、%.2f秒の長さになります。1周する動きをくり返すGIFは「最後のキーの直前」にすると、止まらずにつながります", n, Double(n) / fps))
+        }.disabled(ranged)
     }
     private func about(_ s: VideoSettings) -> String {
         switch s.format {

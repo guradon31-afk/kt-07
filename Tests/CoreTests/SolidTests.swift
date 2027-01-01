@@ -52,6 +52,27 @@ final class SolidTests: XCTestCase {
         }
         XCTAssertEqual(Double(count(c) { $0 > 50 && $0 < 150 }), area(front), accuracy: area(front) * 0.015); XCTAssertEqual(Double(count(c) { $0 >= 180 }), walls, accuracy: walls * 0.03); save(c, "box")
     }
+    /// 1周のどの向きでも、側面が消えたり欠けたりしない。見える広さを、角を囲む形の広さと比べる
+    func testWholeTurnHasNoGaps() {
+        let s = Still(200, 200); kp_fill(s.image, 120, 128, 128); let k = 1080.0 / 960
+        for deg in Array(stride(from: 0.0, to: 360, by: 7.5)) + [86, 87, 88, 89, 89.9, 90, 90.1, 91, 92, 93, 94, 268, 269, 270, 271] {
+            let c = draw([box(200, 200, (0, deg, 0)) { $0.depth = 60; $0.shade = 0 }], s), r = Grid3.turn(0, deg, 0); var p: [(Double, Double)] = []
+            for z in [-30.0, 30] { for (x, y) in [(-100.0, -100.0), (100, -100), (100, 100), (-100, 100)] { let q = r.at([x * k, y * k, z]), f = 1024 / (1024 + q[2]); p.append((q[0] * f / k, q[1] * f / k)) } }
+            p.sort { $0 < $1 }; var h: [(Double, Double)] = []
+            for list in [p, p.reversed()] { let from = h.count; for q in list { while h.count >= from + 2, (h[h.count - 1].0 - h[h.count - 2].0) * (q.1 - h[h.count - 2].1) - (h[h.count - 1].1 - h[h.count - 2].1) * (q.0 - h[h.count - 2].0) <= 0 { h.removeLast() }; h.append(q) }; h.removeLast() }
+            var a = 0.0; for i in 0..<h.count { let q = h[(i + 1) % h.count]; a += h[i].0 * q.1 - q.0 * h[i].1 }; a = abs(a) / 2
+            XCTAssertEqual(Double(count(c) { $0 > 65 }), a, accuracy: a * 0.02 + 220, "\(deg)度")
+        }
+        // カメラで真横へ回り込んでも同じ
+        var cam = VisualObject(name: "", kind: .camera); cam.layer = 1; cam.z = -1024; cam.lens = Lens(); cam.lens!.roundY = 90
+        XCTAssertGreaterThan(count(draw([cam, box(200, 200, (0, 0, 0)) { $0.depth = 60; $0.shade = 0 }], s)) { $0 > 65 }, 9000)
+    }
+    func testTurningArt() {
+        let s = art(300, 300) { x, y in min(hypot(x - 170, y - 140) - 110, hypot(x - 90, y - 190) - 75) }; var all: [Still] = []
+        for d in [80.0, 85, 88, 90, 92, 95, 100, 262, 266, 270, 274, 278] { all.append(draw([box(300, 300, (0, d, 0)) { $0.tinted = false }], s)) }
+        let o = Still(1280, 960); kp_fill(o.image, 16, 128, 128)
+        for (i, c) in all.enumerated() { for y in 0..<400 { for x in 0..<200 { o.bytes[((i / 6) * 440 + y) * 1280 + (i % 6) * 210 + x] = c.bytes[(280 + y) * 1280 + 540 + x] } } }; save(o, "turn")
+    }
     /// 後ろから見ると裏の面が見え、絵は左右逆になる
     func testBackIsMirrored() {
         let s = Still(200, 100); kp_fill(s.image, 60, 128, 128); for y in 0..<100 { for x in 100..<200 { s.bytes[y * 200 + x] = 200 } }

@@ -60,6 +60,13 @@ final class ClearTests: XCTestCase {
         var v = VideoSettings(); v.gif = GifShape(width: 321, fps: 15); XCTAssertEqual(v.small.width, 320); XCTAssertEqual(v.small.height, 180); XCTAssertEqual(v.small.fps, 15)
         XCTAssertEqual(VideoSettings.even(1081), 1080); XCTAssertEqual(VideoSettings.even(3), 16); XCTAssertEqual(VideoSettings.even(9000), 4096)
     }
+    func testLastFrame() {
+        XCTAssertEqual(VideoSettings.frames(2.5, 30), 75); XCTAssertEqual(VideoSettings.frames(2.5 + 1e-9, 30), 75); XCTAssertEqual(VideoSettings.frames(2.5, 33), 82); XCTAssertEqual(VideoSettings.frames(0, 30), 1)
+        for n in 1...400 { XCTAssertEqual(VideoSettings.frames(Double(n) / 30, 30), n) }
+        // 最後のコマの時刻は、必ず終わりより前
+        for f in GifShape.rates { for l in stride(from: 0.2, to: 6, by: 0.173) { let n = VideoSettings.frames(l, f); XCTAssertLessThan((Double(n) - 0.5) * l / Double(n), l); XCTAssertEqual((0..<n).reduce(0) { $0 + Int(GifShape.delay($1, step: l / Double(n))) }, Int((l * 100).rounded()), accuracy: 1) } }
+        var p = Project(name: ""); p.tempo = [TempoEvent(beat: 0, bpm: 60)]; XCTAssertNil(p.lastKey); var o = VisualObject(); o.length = 3; o.keys = [KeyFrame(at: 0, part: .tilt), KeyFrame(at: 2.5, part: .tilt)]; p.objects = [o]; XCTAssertEqual(p.lastKey, 75)
+    }
     func testOldSettingsOpen() throws {
         let d = try JSONEncoder().encode(VideoSettings()); XCTAssertFalse(String(decoding: d, as: UTF8.self).contains("clear")); XCTAssertEqual(try JSONDecoder().decode(VideoSettings.self, from: d), VideoSettings())
     }
