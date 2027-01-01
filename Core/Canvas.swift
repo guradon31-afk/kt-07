@@ -70,24 +70,48 @@ final class Still {
             let fine = hypot(g.m[3], g.m[4]) * ky
             let s = look.paints ? p.painted(look, blur: look.blur * ch * fine, mosaic: look.mosaic * ch * fine) : p
             let v = l.video
+            /// 手元の映像の、画面に見えている範囲
+            func seen() -> [Double]? {
+                guard look.chain.contains(where: { $0.kind == .spread }) else { return nil }
+                var r = [Double.infinity, .infinity, -.infinity, -.infinity]
+                for q in [l] + l.path {
+                    guard let g = q.place(sw, sh, cw, ch) else { continue }
+                    let f = q.flat(cw, ch)
+                    for j in 0...8 { for i in 0...8 {
+                        var p = [Double(i) / 8 * cw, Double(j) / 8 * ch, 1]
+                        if let f { let e = f.at(p); guard e[2] > 1 / 5000 else { continue }; p = [e[0] / e[2], e[1] / e[2], 1] }
+                        let u = (g.m[0] * p[0] + g.m[1] * p[1] + g.m[2]) * kx, w = (g.m[3] * p[0] + g.m[4] * p[1] + g.m[5]) * ky
+                        r = [min(r[0], u), min(r[1], w), max(r[2], u), max(r[3], w)]
+                    } }
+                }
+                return r[2] > r[0] && r[3] > r[1] ? r : nil
+            }
             // 重ねがけの効果。使う範囲だけを切り出してかけるので、できた絵の位置を直して置く
             let fx: (Still, Double, Double)? = look.chain.isEmpty ? nil : {
                 let box = [g.box[0] * kx, g.box[1] * ky, g.box[2] * kx, g.box[3] * ky], most = max(box[2] - box[0], box[3] - box[1])
                 guard box[2] - box[0] >= 1, box[3] - box[1] >= 1 else { return nil }
-                return s.filtered(look.chain, box: box, unit: fine * ch / 1080, limit: Int(min(3200, max(most, 1.5 * max(cw, ch) * fine))), age: l.age, rest: l.rest)
+                let view = seen(), wide = view == nil ? min(3200, max(most, 1.5 * max(cw, ch) * fine)) : min(4200, max(most, 3 * max(cw, ch) * fine))
+                return s.filtered(look.chain, box: box, unit: fine * ch / 1080, limit: Int(wide), age: l.age, rest: l.rest, view: view)
             }()
             let clip = v.clip ? [(v.x * cw).rounded(), (v.y * ch).rounded(), ((v.x + v.w) * cw).rounded(), ((v.y + v.h) * ch).rounded()] : [0, 0, cw, ch]
             /// 縮めて取り込んだ映像に合わせて直した、置き方
-            func grid(_ l: Layer) -> (m: [Double], box: [Double])? {
+            func grid(_ l: Layer) -> (m: [Double], box: [Double], flat: [Double]?)? {
                 guard let g = l.place(sw, sh, cw, ch) else { return nil }
                 var m = [g.m[0] * kx, g.m[1] * kx, g.m[2] * kx, g.m[3] * ky, g.m[4] * ky, g.m[5] * ky]
                 var box = [g.box[0] * kx, g.box[1] * ky, g.box[2] * kx, g.box[3] * ky]
                 if let fx { m[2] += fx.1; m[5] += fx.2; box = [0, 0, Double(fx.0.w), Double(fx.0.h)] }
-                return box[2] > box[0] && box[3] > box[1] ? (m, box) : nil
+                guard box[2] > box[0], box[3] > box[1] else { return nil }
+                guard let f = l.flat(cw, ch) else { return (m, box, nil) }
+                return ((Grid3(m: m + [0, 0, 1]) * f).m, box, f.m)
             }
             func put(_ s: Still, _ l: Layer, _ alpha: Double, _ blend: Blend) {
                 guard alpha > 0.002, let g = grid(l) else { return }
                 let d = image, i = s.image
+                if let f = g.flat {
+                    let n = max(1, threads), hold: [Double]? = v.clip ? f : nil
+                    DispatchQueue.concurrentPerform(iterations: n) { k in kp_tilt(d, i, g.m, g.box, hold, clip, alpha, blend.number, Int32(k), Int32(n)) }
+                    return
+                }
                 if threads <= 1 { kp_draw(d, i, g.m, g.box, clip, alpha, blend.number, 0, 1) }
                 else { DispatchQueue.concurrentPerform(iterations: threads) { n in kp_draw(d, i, g.m, g.box, clip, alpha, blend.number, Int32(n), Int32(threads)) } }
             }
@@ -113,6 +137,15 @@ final class Still {
                 var r = [cw, ch, 0, 0]
                 for q in l.path { for n in spots(q).flatMap({ dark == nil ? [$0] : [$0, cast($0)] }) {
                     guard let g = grid(n) else { continue }
+                    if g.flat != nil {
+                        // 一部がカメラの後ろに回るときは、画面全体を描く範囲にする
+                        let k = Grid3(m: g.m).inverse
+                        for (bx, by) in [(g.box[0], g.box[1]), (g.box[2], g.box[1]), (g.box[0], g.box[3]), (g.box[2], g.box[3])] {
+                            guard let e = k?.at([bx, by, 1]), e[2] > 16 else { r = [0, 0, cw, ch]; break }
+                            let x = e[0] / e[2], y = e[1] / e[2]; r = [min(r[0], x), min(r[1], y), max(r[2], x), max(r[3], y)]
+                        }
+                        continue
+                    }
                     let m = g.m, det = m[0] * m[4] - m[1] * m[3]
                     guard abs(det) > 1e-12 else { continue }
                     for (bx, by) in [(g.box[0], g.box[1]), (g.box[2], g.box[1]), (g.box[0], g.box[3]), (g.box[2], g.box[3])] {

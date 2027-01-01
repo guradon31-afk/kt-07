@@ -169,6 +169,7 @@ struct Dress: Equatable {
     }
     /// その種類に付けられるものだけにする。グループには、中身の色などを変える効果は付かない
     func fit(_ k: ObjectKind) -> Dress {
+        if k == .camera { return Dress(leave: leave) }
         guard k == .group else { return self }
         var d = self; for b in d.basics where ![.enter, .leave, .smear].contains(b) { d.remove(b) }
         d.look.blend = .normal; return d

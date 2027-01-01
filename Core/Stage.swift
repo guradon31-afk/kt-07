@@ -219,12 +219,15 @@ struct Layer: Equatable {
     var reveal: Double?             // 1文字ずつ出している途中の時刻
     var age = 0.0, rest = 0.0       // 時間で変わる効果のための、始まってからと終わりまでの秒
     var path: [Layer] = [], fade: [Double] = [], ghost = false       // 動きの尾。新しい順の置き方と、それぞれの重さ
+    var z = 0.0, tiltX = 0.0, tiltY = 0.0        // 立体に置くときの奥行きと回転
+    var lens: [Double]?             // 画面の点を、置いた板の上の点へ移す式（3×3。画面の高さを1とし、中央が原点）
+    var gain = 1.0, far = 0.0       // 遠近による見た目の倍率と、カメラからの距離
     var warp: Warp?                 // 場面の切り替え。ここまでに描いた画面をゆがませる
 
     /// 画面全体を隙間なく覆っているか
     var covers: Bool {
         let v = video, e = 1e-6
-        return object == nil && path.isEmpty && !v.look.opens && wide >= 1 && v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && skewX == 0 && skewY == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
+        return object == nil && lens == nil && path.isEmpty && !v.look.opens && wide >= 1 && v.fill && v.zoom >= 1 && opacity >= 1 && scale >= 1 && dx == 0 && dy == 0 && turn == 0 && skewX == 0 && skewY == 0 && v.x <= e && v.y <= e && v.x + v.w >= 1 - e && v.y + v.h >= 1 - e
     }
 
     mutating func pose(_ p: Pose) {
@@ -272,7 +275,7 @@ struct Layer: Equatable {
     /// 描くのに必要な元映像の細かさ（元の何倍で表示されるか）
     func zoomFactor(_ sw: Double, _ sh: Double, _ cw: Double, _ ch: Double) -> Double {
         let v = video, a = v.w * cw / sw, b = v.h * ch / sh
-        return (v.fill ? max(a, b) : min(a, b)) * v.zoom
+        return (v.fill ? max(a, b) : min(a, b)) * v.zoom * max(1, gain)
     }
 }
 
@@ -357,6 +360,7 @@ struct Stage {
     struct Row: Equatable { var id: UUID; var video: TrackVideo; var cues: [Cue]; var object: VisualObject?; var times: [Double] = [] }
     var rows: [Row] = []
     var groups: [Row] = []      // グループ制御。奥から順
+    var cameras: [Row] = []     // カメラ制御。奥から順
     var settings: VideoSettings
     var length: Double          // 最後の音が終わる時刻
 
@@ -375,7 +379,7 @@ struct Stage {
         for o in p.objects { if let c = p.cue(o) { var v = o.video; v.order = o.layer; rows.append(Row(id: o.id, video: v, cues: [c], object: o, times: o.keys.map { p.seconds(o.beat + $0.at) })) } }
         rows = rows.enumerated().sorted { ($0.element.video.order, $0.offset) < ($1.element.video.order, $1.offset) }.map(\.element)
         for i in rows.indices where rows[i].video.look.resting != nil || rows[i].video.look.added != nil { rows[i].video.look = rows[i].video.look.live }
-        groups = rows.filter { $0.object?.kind == .group }; rows.removeAll { $0.object?.kind == .group }
+        groups = rows.filter { $0.object?.kind == .group }; cameras = rows.filter { $0.object?.kind == .camera }; rows.removeAll { $0.object?.kind == .group || $0.object?.kind == .camera }
         length = rows.flatMap(\.cues).map(\.note).max() ?? 0
     }
     func cue(_ r: Row, _ t: Double) -> Cue? {
@@ -392,17 +396,18 @@ struct Stage {
         return Array(all[k...])
     }
     private func every(_ t: Double, _ most: Int) -> [Layer] {
-        rows.compactMap { r in
+        sorted(rows.compactMap { r -> (layer: Layer, camera: UUID?)? in
             guard let c = cue(r, t) else { return nil }
-            if r.object?.kind == .cross { return form(r, c, t) }
+            if r.object?.kind == .cross { return (form(r, c, t), nil) }
             let g = groups.isEmpty ? [] : owners(r.object?.layer ?? 0, track: r.object == nil, t)
-            var l = placed(r, c, g, t)
-            drag(&l, r, c, g, t, most)
-            return l.opacity > 0.002 || l.path.contains { $0.opacity > 0.002 } ? l : nil
-        }
+            let cam = camera(r, t)
+            var l = placed(r, c, g, cam, t)
+            drag(&l, r, c, g, cam, t, most)
+            return l.opacity > 0.002 || l.path.contains { $0.opacity > 0.002 } ? (l, cam?.0.id) : nil
+        })
     }
     /// 時刻 t での形。グループの分は含まない
-    func form(_ r: Row, _ c: Cue, _ t: Double) -> Layer {
+    func form(_ r: Row, _ c: Cue, _ t: Double, solid: Bool = false) -> Layer {
             var l = Layer(track: r.id, media: c.media, time: c.source(t), video: r.video)
             if let o = r.object, o.kind == .cross { l.object = o; l.warp = o.cross.warp((t - c.start) / max(1e-6, c.end - c.start), at: t - c.start); return l }
             (l.flipX, l.flipY) = r.video.flip.at(c.index)
@@ -416,7 +421,7 @@ struct Stage {
                 if o.leave.on, o.leave.seconds > 0, c.end - t < o.leave.seconds { l.shift(o.leave, o.leave.ease.at(1 - (c.end - t) / o.leave.seconds)) }
                 l.skewX = o.skewX; l.skewY = o.skewY
                 let p = r.pose(t); if !o.keys.isEmpty { l.pose(p) }
-                l.sink(o.z + p.z)
+                if solid { l.z = o.z + p.z; l.tiltX = o.tiltX + p.tiltX; l.tiltY = o.tiltY + p.tiltY } else { l.sink(o.z + p.z) }
             }
             let chain = r.video.look.chain
             if !chain.isEmpty {

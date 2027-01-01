@@ -325,6 +325,27 @@ const bool line = star && s.pick > 0; const double gain = star ? (line ? 11.3 : 
         const float l = float(v[0] / 100 - 1), c = float(v[1] / 100), br = float(v[3] / 100), sa = float(v[4] / 100), co = float(std::cos(v[2] * PI / 180)), si = float(std::sin(v[2] * PI / 180));
         each(i, [&](Px &p, int, int) { float y = luma(p), cb = (p.b - y) / 1.772f, cr = (p.r - y) / 1.402f; y = ((y - 0.5f * p.a) * c + 0.5f * p.a + l * p.a) * br; const float a = (cb * co - cr * si) * sa, b = (cb * si + cr * co) * sa; p.r = y + 1.402f * b; p.b = y + 1.772f * a; p.g = y - 0.344136f * a - 0.714136f * b; }); break;
     }
+    case KF_SPREAD: {
+        const int w = i.w, h = i.h; const double tw = std::max(1.0, w * v[2] / 100), th = std::max(1.0, h * v[3] / 100), cx = w / 2.0, cy = h / 2.0;
+        // 敷く範囲のうち、画面に見える所だけを作る。あとの効果のために、少し広めにしておく
+        double a = cx - w * v[4] / 200, b = cy - h * v[5] / 200, c = cx + w * v[4] / 200, d = cy + h * v[5] / 200; const double lim = k.limit;
+        if (s.seen) { const double px = (s.view[2] - s.view[0]) * 0.1 + 8, py = (s.view[3] - s.view[1]) * 0.1 + 8; a = std::max(a, s.view[0] + i.ox - px); b = std::max(b, s.view[1] + i.oy - py); c = std::min(c, s.view[2] + i.ox + px); d = std::min(d, s.view[3] + i.oy + py); }
+        if (c - a > lim) { const double m = (a + c) / 2; a = m - lim / 2; c = m + lim / 2; } if (d - b > lim) { const double m = (b + d) / 2; b = m - lim / 2; d = m + lim / 2; }
+        const int x0 = int(std::lround(a)), y0 = int(std::lround(b)), W = int(std::lround(c)) - x0, H = int(std::lround(d)) - y0; if (W < 1 || H < 1) { Pic o(1, 1); o.ox = i.ox; o.oy = i.oy; i = std::move(o); break; }
+        Pic o(W, H); o.ox = i.ox - x0; o.oy = i.oy - y0; const double sx = v[0] * u + v[7] * u * s.t, sy = v[1] * u + v[8] * u * s.t, lag = v[6] / 100;
+        const int nx = std::min(4, std::max(1, int(std::ceil(w / tw - 0.3)))), ny = std::min(4, std::max(1, int(std::ceil(h / th - 0.3))));
+        each(o, [&](Px &p, int x, int y) {
+            Px sum{0, 0, 0, 0};
+            for (int j = 0; j < ny; j++) for (int q = 0; q < nx; q++) {
+                double X = (x + x0 + (q + 0.5) / nx - cx - sx) / tw + 0.5, Y = (y + y0 + (j + 0.5) / ny - cy - sy) / th + 0.5;
+                if (s.pick == 0) X -= lag * (((long long)std::floor(Y) & 1) ? 1 : 0); else Y -= lag * (((long long)std::floor(X) & 1) ? 1 : 0);
+                const double fx = std::floor(X), fy = std::floor(Y); X -= fx; Y -= fy; if (s.flag) { if ((long long)fx & 1) X = 1 - X; if ((long long)fy & 1) Y = 1 - Y; }
+                sum = sum + i.at(float(std::max(0.0, std::min(w - 1.0, X * w - 0.5))), float(std::max(0.0, std::min(h - 1.0, Y * h - 0.5))));
+            }
+            p = sum * (1.f / float(nx * ny));
+        });
+        i = std::move(o); break;
+    }
     default: break;
     }
 }

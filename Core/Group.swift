@@ -66,11 +66,15 @@ extension Layer {
             if age == 0, rest == 0 { age = g.age; rest = g.rest }
         }
     }
+    private func near(_ o: Layer) -> Bool {
+        guard let p = lens, let q = o.lens else { return lens == nil && o.lens == nil }
+        return zip(p, q).allSatisfy { abs($0 - $1) < 1e-7 * (1 + abs($0)) }
+    }
     /// 置き方が同じか（絵の中身は見ない）
     func still(_ o: Layer) -> Bool {
         let e = 1e-5, a = video, b = o.video
         return abs(dx - o.dx) < e && abs(dy - o.dy) < e && abs(scale - o.scale) < e && abs(wide - o.wide) < e && abs(turn - o.turn) < 0.001 && abs(opacity - o.opacity) < 0.002
-            && abs(skewX - o.skewX) < 0.001 && abs(skewY - o.skewY) < 0.001 && abs(a.zoom - b.zoom) < e && abs(a.panX - b.panX) < e && abs(a.panY - b.panY) < e && flipX == o.flipX && flipY == o.flipY
+            && abs(skewX - o.skewX) < 0.001 && abs(skewY - o.skewY) < 0.001 && abs(a.zoom - b.zoom) < e && abs(a.panX - b.panX) < e && abs(a.panY - b.panY) < e && flipX == o.flipX && flipY == o.flipY && near(o)
     }
 }
 extension Stage {
@@ -94,17 +98,18 @@ extension Stage {
         return h
     }
     /// 置き方だけを求める。グループの分も含む
-    func placed(_ r: Row, _ c: Cue, _ owners: [(Row, Cue)], _ t: Double) -> Layer {
+    func placed(_ r: Row, _ c: Cue, _ owners: [(Row, Cue)], _ cam: (Row, Cue)?, _ t: Double) -> Layer {
+        if cam != nil || r.object?.tilts == true || owners.contains(where: { $0.0.object?.tilts == true }) { return solid(r, c, owners, cam, t) }
         var l = form(r, c, t)
         if let h = hull(owners, t) { l.enter(h, wide) }
         return l
     }
     /// 動きの尾を付ける
-    func drag(_ l: inout Layer, _ r: Row, _ c: Cue, _ owners: [(Row, Cue)], _ t: Double, _ most: Int) {
+    func drag(_ l: inout Layer, _ r: Row, _ c: Cue, _ owners: [(Row, Cue)], _ cam: (Row, Cue)?, _ t: Double, _ most: Int) {
         guard let k = r.video.look.smear.flatMap({ $0.on ? $0 : nil }) ?? hull(owners, t)?.smear, k.span > 0 else { return }
         let fps = Double(Swift.max(1, settings.fps)); var path: [Layer] = [], fade: [Double] = []
         for s in k.samples((t - c.start) * fps, most) where s.weight > 0 {
-            let n = placed(r, c, owners, t - s.age / fps)
+            let n = placed(r, c, owners, cam, t - s.age / fps)
             if let q = path.last, q.still(n) { fade[fade.count - 1] += s.weight } else { path.append(n); fade.append(s.weight) }
         }
         guard path.contains(where: { !$0.still(l) }) else { return }
@@ -124,7 +129,7 @@ extension Project {
     mutating func addGroup(_ from: Double, _ to: Double) -> UUID {
         var o = VisualObject(name: "グループ制御", kind: .group); o.group = Crew()
         o.beat = from; o.length = to - from; o.layer = 1; o.video.flip = .none; o.video.fill = false
-        if objects.contains(where: { $0.layer == 1 && $0.beat < to - 1e-6 && $0.beat + $0.length > from + 1e-6 }) { for i in objects.indices { objects[i].layer = Swift.min(100, objects[i].layer + 1) } }
+        makeRoom(from, to)
         objects.append(o)
         return o.id
     }

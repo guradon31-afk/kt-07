@@ -421,6 +421,13 @@ final class Editor {
         edit { id = $0.addGroup(a, b) }
         return id
     }
+    func putCamera() -> UUID {
+        let p = project, now = p.beat(player.seconds), last = p.objects.map { $0.beat + $0.length }.max() ?? 0
+        let a = range?.lowerBound ?? now, b = range?.upperBound ?? max(last, p.beat(player.seconds + 3))
+        var id = UUID()
+        edit { id = $0.addCamera(a, b) }
+        return id
+    }
     /// 赤い線に一番近い映像の切れ目に、場面の切り替えを置く
     func putCross(_ k: Cross.Kind) -> UUID {
         let p = project, now = p.beat(player.seconds), at = p.seam(now, within: 1.5) ?? now, t = p.seconds(at), half = k.half

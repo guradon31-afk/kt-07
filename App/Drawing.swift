@@ -20,7 +20,8 @@ enum Drawing {
             figure = o.kind == .shape ? o.figure : nil; color = o.kind == .shape ? o.color : nil
             // 拡大する動きのときだけ細かく作る。少しずつ変わる大きさでは作り直さない
             let g = max(1, o.video.motion.on ? o.video.motion.scale : 1, o.leave.on ? o.leave.scale : 1, o.keys.map { $0.pose.scale * max(1, $0.pose.wide) }.max() ?? 1) * max(1, o.kind == .shape ? 1 : o.video.zoom)
-            let k = min(g, 3)
+            // カメラで近づくときは、2倍ごとに細かくする
+            let near = l.gain > 1.05 ? pow(2, ceil(log2(l.gain) - 0.07)) : 1, k = min(g * near, max(3, min(4, near)))
             w = max(2, min(4096, Int((o.video.w * cw * k).rounded(.up)))); h = max(2, min(4096, Int((o.video.h * ch * k).rounded(.up))))
         }
     }
@@ -34,7 +35,7 @@ enum Drawing {
 
     static func make(_ k: Key, file: URL?) -> Still? {
         switch k.kind {
-        case .movie, .cross, .group: return nil
+        case .movie, .cross, .group, .camera: return nil
         case .image:
             guard let file, let s = CGImageSourceCreateWithURL(file as CFURL, nil),
                   let i = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: max(k.w, k.h), kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }

@@ -10,13 +10,13 @@ struct Filter: Codable, Equatable, Identifiable {
         case glow, shine, flash, diffuse, light, gradient, mono, split, invert, luma
         case blur, edge, lens, radial, along, sharp
         case rim, shadow, bevel, outline, slant, mask, wipe
-        case raster, ripple, polar, mirror, tile, mosaic, noise
+        case raster, ripple, polar, mirror, tile, spread, mosaic, noise
         var id: String { rawValue }
         static let groups: [(String, [Kind])] = [
             ("光・色", [.glow, .shine, .flash, .diffuse, .light, .gradient, .mono, .split, .invert, .luma]),
             ("ぼかし", [.blur, .edge, .lens, .radial, .along, .sharp]),
             ("縁・切り抜き", [.rim, .shadow, .bevel, .outline, .slant, .mask, .wipe]),
-            ("変形・模様", [.raster, .ripple, .polar, .mirror, .tile, .mosaic, .noise]),
+            ("変形・模様", [.raster, .ripple, .polar, .mirror, .tile, .spread, .mosaic, .noise]),
         ]
         var label: String {
             switch self {
@@ -24,7 +24,7 @@ struct Filter: Codable, Equatable, Identifiable {
             case .gradient: return "グラデーション"; case .mono: return "単色化"; case .split: return "色ずれ"; case .invert: return "反転"; case .luma: return "ルミナンスキー"
             case .blur: return "ぼかし"; case .edge: return "境界ぼかし"; case .lens: return "レンズブラー"; case .radial: return "放射ブラー"; case .along: return "方向ブラー"; case .sharp: return "シャープ"
             case .rim: return "縁取り"; case .shadow: return "シャドー"; case .bevel: return "凸エッジ"; case .outline: return "エッジ抽出"; case .slant: return "斜めクリッピング"; case .mask: return "マスク"; case .wipe: return "ワイプ"
-            case .raster: return "ラスター"; case .ripple: return "波紋"; case .polar: return "極座標変換"; case .mirror: return "ミラー"; case .tile: return "画像ループ"; case .mosaic: return "モザイク"; case .noise: return "ノイズ"
+            case .raster: return "ラスター"; case .ripple: return "波紋"; case .polar: return "極座標変換"; case .mirror: return "ミラー"; case .tile: return "画像ループ"; case .spread: return "タイル表示"; case .mosaic: return "モザイク"; case .noise: return "ノイズ"
             }
         }
         var note: String {
@@ -39,6 +39,7 @@ struct Filter: Codable, Equatable, Identifiable {
             case .raster: return "1列ごとに波打たせます"
             case .polar: return "絵を丸く巻きます。上が中心になります"
             case .wipe: return "出始めと消え際に、形に沿って現れたり消えたりします"
+            case .spread: return "同じ絵を敷き詰めて、画面の外まで続いているように見せます。ずれを動かすと、途切れずに流れます（モーションタイル）"
             case .tile: return "並べた絵を流せます。速さは1秒あたりです"
             default: return ""
             }
@@ -75,6 +76,7 @@ struct Filter: Codable, Equatable, Identifiable {
             case .polar: return [c("中心の幅", 0, 1000, 0), c("拡大率", 5, 400, 100), c("回転", -3600, 3600, 0), c("渦巻", -8, 8, 0, 2)]
             case .mirror: return [c("透明度", 0, 100, 0), c("減衰", 0, 100, 0), c("境目調整", -500, 500, 0)]
             case .tile: return [c("横の数", 1, 20, 2), c("縦の数", 1, 20, 2), c("横の速さ", -3000, 3000, 0), c("縦の速さ", -3000, 3000, 0)]
+            case .spread: return [c("横のずれ", -6000, 6000, 0), c("縦のずれ", -6000, 6000, 0), c("タイルの幅（%）", 2, 300, 100), c("タイルの高さ（%）", 2, 300, 100), c("敷く幅（%）", 10, 5000, 1000), c("敷く高さ（%）", 10, 5000, 1000), c("段ごとのずれ（%）", -100, 100, 0), c("横に流す速さ（毎秒）", -6000, 6000, 0), c("縦に流す速さ（毎秒）", -6000, 6000, 0)]
             case .mosaic: return [c("大きさ", 1, 300, 12)]
             case .noise: return [c("強さ", 0, 100, 100), c("横の細かさ", 0.1, 100, 1, 1), c("縦の細かさ", 0.1, 100, 1, 1), c("しきい値", 0, 100, 0), c("変化の速さ", 0, 50, 0, 1), c("シード", 0, 100, 0)]
             }
@@ -89,6 +91,7 @@ struct Filter: Codable, Equatable, Identifiable {
             case .luma: return ["暗い部分を消す", "明るい部分を消す", "両方を消す", "両方を消す（ぼかし無し）"]
             case .mask: return ["円", "四角", "三角", "五角", "六角"]
             case .wipe: return ["円", "ひし形", "時計", "横", "縦", "四角"]
+            case .spread: return ["1段おきに横へずらす", "1列おきに縦へずらす"]
             case .mirror: return ["上", "下", "左", "右"]
             case .invert: return ["左右", "上下", "明るさ", "色相", "透明度"]
             default: return []
@@ -99,6 +102,7 @@ struct Filter: Codable, Equatable, Identifiable {
             switch self {
             case .glow: return "光だけを出す"; case .blur, .lens, .radial, .along: return "大きさを広げない"; case .edge: return "透明な部分の境界もぼかす"; case .mosaic: return "タイル風"
             case .mono: return "明るさを保つ"; case .outline: return "透明な部分の輪郭を取る"; case .mask: return "マスクを反転"; case .wipe: return "向きを反転"; case .raster: return "縦にずらす"
+            case .spread: return "隣り合う絵を鏡のように返す（継ぎ目が目立たない）"
             case .mirror: return "映した分も含めて中央に置く"; case .noise: return "絵に混ぜる（切ると透明になる）"
             default: return nil
             }
@@ -106,13 +110,13 @@ struct Filter: Codable, Equatable, Identifiable {
         /// 0:色なし 1:元の色も選べる 2:1色 3:2色
         var colors: Int { switch self { case .glow, .shine, .flash, .outline: return 1; case .light, .mono, .rim, .shadow: return 2; case .gradient: return 3; default: return 0 } }
         /// 値を変えなくても、時間で絵が変わるか
-        func moves(_ v: [Double]) -> Bool { switch self { case .raster, .ripple, .wipe: return true; case .tile: return v.count > 3 && (v[2] != 0 || v[3] != 0); case .noise: return v.count > 4 && v[4] != 0; default: return false } }
+        func moves(_ v: [Double]) -> Bool { switch self { case .raster, .ripple, .wipe: return true; case .tile: return v.count > 3 && (v[2] != 0 || v[3] != 0); case .spread: return v.count > 8 && (v[7] != 0 || v[8] != 0); case .noise: return v.count > 4 && v[4] != 0; default: return false } }
         var number: Int32 {
             switch self {
             case .glow: return Int32(KF_GLOW); case .shine: return Int32(KF_SHINE); case .flash: return Int32(KF_FLASH); case .diffuse: return Int32(KF_DIFFUSE); case .light: return Int32(KF_LIGHT); case .gradient: return Int32(KF_GRADIENT); case .mono: return Int32(KF_MONO); case .split: return Int32(KF_SPLIT); case .invert: return Int32(KF_INVERT); case .luma: return Int32(KF_LUMA)
             case .blur: return Int32(KF_BLUR); case .edge: return Int32(KF_EDGE); case .lens: return Int32(KF_LENS); case .radial: return Int32(KF_RADIAL); case .along: return Int32(KF_ALONG); case .sharp: return Int32(KF_SHARP)
             case .rim: return Int32(KF_RIM); case .shadow: return Int32(KF_SHADOW); case .bevel: return Int32(KF_BEVEL); case .outline: return Int32(KF_OUTLINE); case .slant: return Int32(KF_SLANT); case .mask: return Int32(KF_MASK); case .wipe: return Int32(KF_WIPE)
-            case .raster: return Int32(KF_RASTER); case .ripple: return Int32(KF_RIPPLE); case .polar: return Int32(KF_POLAR); case .mirror: return Int32(KF_MIRROR); case .tile: return Int32(KF_TILE); case .mosaic: return Int32(KF_MOSAIC); case .noise: return Int32(KF_NOISE)
+            case .raster: return Int32(KF_RASTER); case .ripple: return Int32(KF_RIPPLE); case .polar: return Int32(KF_POLAR); case .mirror: return Int32(KF_MIRROR); case .tile: return Int32(KF_TILE); case .spread: return Int32(KF_SPREAD); case .mosaic: return Int32(KF_MOSAIC); case .noise: return Int32(KF_NOISE)
             }
         }
     }
@@ -142,11 +146,11 @@ struct Filter: Codable, Equatable, Identifiable {
 
 extension Still {
     /// 効果を順にかける。box は使う範囲、unit は「高さ1080の画面の1画素」が手元の何画素か。返すのは、できた絵と元の左上の角の位置
-    func filtered(_ all: [Filter], box: [Double], unit: Double, limit: Int, age: Double, rest: Double) -> (Still, Double, Double) {
+    func filtered(_ all: [Filter], box: [Double], unit: Double, limit: Int, age: Double, rest: Double, view: [Double]? = nil) -> (Still, Double, Double) {
         let k = kf_open(image, box, unit, Int32(limit))
         for f in all {
             var s = kf_step(); s.kind = f.kind.number
-            withUnsafeMutableBytes(of: &s.v) { p in let v = p.bindMemory(to: Double.self); for (i, x) in f.values.prefix(8).enumerated() { v[i] = x } }
+            withUnsafeMutableBytes(of: &s.v) { p in let v = p.bindMemory(to: Double.self); for (i, x) in f.values.prefix(10).enumerated() { v[i] = x } }
             s.pick = Int32(f.pick); s.flag = f.flag ? 1 : 0
             switch f.kind {
             case .mask: s.pick += 1
@@ -157,6 +161,7 @@ extension Still {
             }
             s.tint = (f.tint.r, f.tint.g, f.tint.b); s.other = (f.other.r, f.other.g, f.other.b); s.tinted = f.kind.colors > 1 || f.tinted ? 1 : 0
             s.t = age; s.left = rest
+            if let v = view { s.seen = 1; s.view = (v[0], v[1], v[2], v[3]) }
             kf_run(k, &s)
         }
         var w: Int32 = 0, h: Int32 = 0, x = 0.0, y = 0.0

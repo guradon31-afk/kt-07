@@ -9,25 +9,30 @@ struct Pose: Codable, Equatable {
     var zoom = 1.0, panX = 0.0, panY = 0.0
     var blur = 0.0
     var z = 0.0, skewX = 0.0, skewY = 0.0
+    var tiltX = 0.0, tiltY = 0.0
+    var aimX = 0.0, aimY = 0.0, aimZ = 0.0, fov = 0.0, haze = 0.0        // カメラの見ている点・視野角・ぼけ
     func mix(_ o: Pose, _ k: Double) -> Pose {
         func m(_ a: Double, _ b: Double) -> Double { a + (b - a) * k }
-        return Pose(x: m(x, o.x), y: m(y, o.y), scale: max(0.001, m(scale, o.scale)), wide: max(0.001, m(wide, o.wide)), turn: m(turn, o.turn), opacity: max(0, min(1, m(opacity, o.opacity))),
+        var n = Pose(x: m(x, o.x), y: m(y, o.y), scale: max(0.001, m(scale, o.scale)), wide: max(0.001, m(wide, o.wide)), turn: m(turn, o.turn), opacity: max(0, min(1, m(opacity, o.opacity))),
                     zoom: max(0.05, m(zoom, o.zoom)), panX: m(panX, o.panX), panY: m(panY, o.panY), blur: max(0, m(blur, o.blur)),
                     z: m(z, o.z), skewX: m(skewX, o.skewX), skewY: m(skewY, o.skewY))
+        for f in [\Pose.tiltX, \.tiltY, \.aimX, \.aimY, \.aimZ, \.fov, \.haze] { n[keyPath: f] = m(self[keyPath: f], o[keyPath: f]) }
+        return n
     }
 }
 /// キーを別々に打てる項目。all は前の版の、全部をまとめて持つキー
 enum Part: String, Codable, CaseIterable, Identifiable {
-    case all, move, size, turn, skew, clear, frame, blur
+    case all, move, size, turn, skew, clear, frame, blur, tilt, aim, lens
     var id: String { rawValue }
-    static let each: [Part] = [.move, .size, .turn, .skew, .clear, .frame, .blur]
+    static let each: [Part] = [.move, .size, .turn, .tilt, .skew, .clear, .frame, .blur]
     /// その種類のものに意味のある項目
-    static func fit(_ k: ObjectKind?) -> [Part] { k == .group ? [.move, .size, .turn, .clear, .blur] : each }
+    static func fit(_ k: ObjectKind?) -> [Part] { k == .camera ? [.move, .aim, .turn, .lens] : k == .group ? [.move, .size, .turn, .tilt, .clear, .blur] : each }
     var label: String {
-        switch self { case .all: return "全部"; case .move: return "位置"; case .size: return "大きさ"; case .turn: return "回転"; case .skew: return "傾斜"; case .clear: return "不透明度"; case .frame: return "枠の中"; case .blur: return "ぼかし" }
+        switch self { case .all: return "全部"; case .move: return "位置"; case .size: return "大きさ"; case .turn: return "回転"; case .skew: return "傾斜"; case .clear: return "不透明度"; case .frame: return "枠の中"; case .blur: return "ぼかし"; case .tilt: return "立体回転"; case .aim: return "見る点"; case .lens: return "視野角・ぼけ" }
     }
     private static let fields: [Part: [WritableKeyPath<Pose, Double>]] = [
         .move: [\.x, \.y, \.z], .size: [\.scale, \.wide], .turn: [\.turn], .skew: [\.skewX, \.skewY], .clear: [\.opacity], .frame: [\.zoom, \.panX, \.panY], .blur: [\.blur],
+        .tilt: [\.tiltX, \.tiltY], .aim: [\.aimX, \.aimY, \.aimZ], .lens: [\.fov, \.haze],
     ]
     var fields: [WritableKeyPath<Pose, Double>] { self == .all ? Part.each.flatMap(\.fields) : Part.fields[self]! }
 }
@@ -108,6 +113,9 @@ extension VisualObject {
         case .clear: video.opacity *= p.opacity
         case .frame: video.zoom *= p.zoom; video.panX = max(-1, min(1, video.panX + p.panX)); video.panY = max(-1, min(1, video.panY + p.panY))
         case .blur: video.look.blur += p.blur
+        case .tilt: tiltX += p.tiltX; tiltY += p.tiltY
+        case .aim: lens?.aimX += p.aimX; lens?.aimY += p.aimY; lens?.aimZ += p.aimZ
+        case .lens: lens?.fov += p.fov; lens?.haze += p.haze
         }
     }
     /// b 拍目に画面で見える枠

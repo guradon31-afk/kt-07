@@ -159,15 +159,16 @@ struct SpotPad: View {
     @AppStorage("spot.corner") private var corner = false
     @AppStorage("spot.link") private var link = true
     enum Mode: CaseIterable {
-        case move, turn, size, skew, clear, time
+        case move, turn, size, skew, clear, aim, time
         var icon: String {
-            switch self { case .move: return "arrow.up.and.down.and.arrow.left.and.right"; case .turn: return "arrow.triangle.2.circlepath"; case .size: return "arrow.up.left.and.arrow.down.right"; case .skew: return "skew"; case .clear: return "circle.lefthalf.filled"; case .time: return "clock" }
+            switch self { case .move: return "arrow.up.and.down.and.arrow.left.and.right"; case .turn: return "arrow.triangle.2.circlepath"; case .size: return "arrow.up.left.and.arrow.down.right"; case .skew: return "skew"; case .clear: return "circle.lefthalf.filled"; case .aim: return "scope"; case .time: return "clock" }
         }
-        var label: String { switch self { case .move: return "移動"; case .turn: return "回転"; case .size: return "大きさ"; case .skew: return "傾斜"; case .clear: return "不透明度"; case .time: return "時間" } }
+        var label: String { switch self { case .move: return "移動"; case .turn: return "回転"; case .size: return "大きさ"; case .skew: return "傾斜"; case .clear: return "不透明度"; case .aim: return "見る点"; case .time: return "時間" } }
     }
     private var o: VisualObject { editor.object(id) ?? VisualObject() }
     /// 今の画面で打つキーの項目。「時間」にはない
-    private var part: Part? { switch mode { case .move: return .move; case .turn: return .turn; case .size: return .size; case .skew: return .skew; case .clear: return .clear; case .time: return nil } }
+    private var part: Part? { switch mode { case .move: return .move; case .turn: return .turn; case .size: return .size; case .skew: return .skew; case .clear: return .clear; case .aim: return .aim; case .time: return nil } }
+    private var modes: [Mode] { o.kind == .camera ? [.move, .aim, .turn, .time] : Mode.allCases.filter { $0 != .aim } }
     private var keys: [KeyFrame] { part.map { o.keys($0) } ?? o.keys }
     private var fps: Double { Double(max(1, editor.project.video.fps)) }
     /// 赤い線の、先頭からの拍
@@ -184,6 +185,8 @@ struct SpotPad: View {
     private func bind(_ k: WritableKeyPath<Spot, Double>, plus: Double = 0, times: Double = 1) -> Binding<Double> {
         Binding(get: { o.spot(now, editor.project.video)[keyPath: k] * times + plus }, set: { v in change { $0[keyPath: k] = (v - plus) / times } })
     }
+    /// X軸・Y軸の回転。回転のキーとは別の項目なので、打つキーも別になる
+    private func tilt(_ k: WritableKeyPath<Spot, Double>) -> Binding<Double> { bind(k) }
     private func size(_ k: WritableKeyPath<Spot, Double>) -> Binding<Double> {
         let other: WritableKeyPath<Spot, Double> = k == \Spot.w ? \Spot.h : \Spot.w
         return Binding(get: { o.spot(now, editor.project.video)[keyPath: k] }, set: { v in change { s in
@@ -200,7 +203,7 @@ struct SpotPad: View {
                 side
                 if easing, let k = segment { curve(k); shapes(k) } else {
                 VStack(spacing: 4) { center }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).id(mode)
-                VStack(spacing: 2) { ForEach(Mode.allCases, id: \.self) { m in pick(m) } }
+                VStack(spacing: 2) { ForEach(modes, id: \.self) { m in pick(m) } }
                 }
             }
         }
@@ -267,7 +270,7 @@ struct SpotPad: View {
                 Picker("◀▶で動く量", selection: $step) { Text("0.1ずつ").tag(0.1); Text("1ずつ").tag(1.0); Text("10ずつ").tag(10.0) }
                 Picker("位置の数え方", selection: $corner) { Text("画面の中央が0").tag(false); Text("左上が0").tag(true) }
                 Button("画面の中央に置く") { change { $0.x = 0; $0.y = 0 } }
-                Button("回転・傾斜・奥行きを0に戻す") { change { $0.turn = 0; $0.skewX = 0; $0.skewY = 0; $0.z = 0 } }
+                Button("回転・傾斜・奥行きを0に戻す") { change { $0.turn = 0; $0.tiltX = 0; $0.tiltY = 0; $0.skewX = 0; $0.skewY = 0; $0.z = o.kind == .camera ? -1024 : 0 } }
             } label: { icon("ellipsis.circle", .white) }.accessibilityLabel("刻みと原点")
             if let part { Text("\(part.label)\n\(keys.count)個").font(.system(size: 9)).multilineTextAlignment(.center).foregroundStyle(keys.isEmpty ? Color.secondary : Color.yellow).frame(width: 40) }
             Text(step < 1 ? "±0.1" : String(format: "±%.0f", step)).font(.caption2).foregroundStyle(.secondary)
@@ -276,7 +279,7 @@ struct SpotPad: View {
     private func icon(_ n: String, _ c: Color) -> some View { Image(systemName: n).font(.system(size: 18)).foregroundStyle(c).frame(width: 36, height: 32).background(Color(white: 0.16), in: .rect(cornerRadius: 7)) }
     /// その項目にキーがあるか
     private func dotted(_ m: Mode) -> Bool {
-        switch m { case .move: return o.has(.move); case .turn: return o.has(.turn); case .size: return o.has(.size); case .skew: return o.has(.skew); case .clear: return o.has(.clear); case .time: return false }
+        switch m { case .move: return o.has(.move); case .turn: return o.has(.turn); case .size: return o.has(.size); case .skew: return o.has(.skew); case .clear: return o.has(.clear); case .aim: return o.has(.aim); case .time: return false }
     }
     private func pick(_ m: Mode) -> some View {
         Button { mode = m } label: { icon(m.icon, mode == m ? .green : .white).overlay(alignment: .topTrailing) { if dotted(m) { Circle().fill(Color.yellow).frame(width: 7, height: 7).padding(3) } } }.buttonStyle(.borderless).accessibilityLabel(m.label).accessibilityAddTraits(mode == m ? .isSelected : [])
@@ -341,10 +344,14 @@ struct SpotPad: View {
         case .move:
             ValueRow(title: "X", value: bind(\.x, plus: corner ? sw / 2 : 0), range: far, step: step, drag: 2, color: .green)
             ValueRow(title: "Y", value: bind(\.y, plus: corner ? sh / 2 : 0), range: far, step: step, drag: 2, color: .green)
-            ValueRow(title: "Z", value: bind(\.z), range: -1000...20_000, step: step, drag: 4)
+            ValueRow(title: "Z", value: bind(\.z), range: (o.kind == .camera ? -20_000 : -1000)...20_000, step: step, drag: 4)
             pad(sw, sh)
         case .turn:
             ValueRow(title: "回転", value: bind(\.turn), range: -3600...3600, step: step, format: "%.1f", drag: 0.5, color: .green)
+            if o.kind != .camera {
+                ValueRow(title: "X軸", value: tilt(\.tiltX), range: -3600...3600, step: step, drag: 0.5)
+                ValueRow(title: "Y軸", value: tilt(\.tiltY), range: -3600...3600, step: step, drag: 0.5)
+            }
             dial
         case .size:
             ValueRow(title: "幅", value: size(\.w), range: 1...40_000, step: step, drag: 2, color: .green)
@@ -360,6 +367,11 @@ struct SpotPad: View {
         case .clear:
             ValueRow(title: "濃さ%", value: bind(\.opacity, times: 100), range: 0...100, step: step, drag: 0.5, color: .green)
             Text("0で見えなくなります").font(.caption2).foregroundStyle(.secondary)
+        case .aim:
+            ValueRow(title: "横", value: bind(\.aimX), range: far, step: step, drag: 2, color: .green)
+            ValueRow(title: "縦", value: bind(\.aimY), range: far, step: step, drag: 2, color: .green)
+            ValueRow(title: "奥行き", value: bind(\.aimZ), range: far, step: step, drag: 4)
+            Text("カメラが向く点です。0なら画面の中央（レイヤーを決めてあるときは、その相手の中心）").font(.caption2).foregroundStyle(.secondary)
         case .time: time
         }
     }
@@ -371,7 +383,7 @@ struct SpotPad: View {
                 still()
                 let a = from ?? o.spot(now, editor.project.video); from = a
                 // 画面の見た目と同じ速さで動かす
-                let k = max(sw, sh) / 390 / depth(a.z)
+                let k = max(sw, sh) / 390 / (o.kind == .camera ? 1 : depth(a.z))
                 change { $0.x = (a.x + Double(d.translation.width) * k).rounded(); $0.y = (a.y + Double(d.translation.height) * k).rounded() }
             }.onEnded { _ in from = nil })
             .accessibilityHidden(true)

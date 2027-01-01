@@ -39,11 +39,13 @@ struct GroupSection: View {
             Toggle("音に合わせて映るトラックも動かす", isOn: bind(\.tracks))
         } header: { Text("まとめて動かすもの") } footer: { Text("このグループより番号の大きいレイヤーが対象です。0個にすると全部になります。下の効果は、中身の1つずつにかかります") }
         Section("位置と大きさ") {
-            Button("元に戻す") { editor.editObject(id) { $0.video.x = 0; $0.video.y = 0; $0.video.w = 1; $0.video.h = 1; $0.turn = 0; $0.z = 0; $0.flipX = false; $0.flipY = false; $0.video.opacity = 1 } }
+            Button("元に戻す") { editor.editObject(id) { $0.video.x = 0; $0.video.y = 0; $0.video.w = 1; $0.video.h = 1; $0.turn = 0; $0.tiltX = 0; $0.tiltY = 0; $0.z = 0; $0.flipX = false; $0.flipY = false; $0.video.opacity = 1 } }
             Knob(title: "横の位置", value: shift(\.x, \.w), range: -2...2, format: "%.3f")
             Knob(title: "縦の位置", value: shift(\.y, \.h), range: -2...2, format: "%.3f")
             Knob(title: "拡大率（倍）", value: zoom, range: 0.01...8, format: "%.2f")
             Knob(title: "回転（度）", value: own(\.turn), range: -360...360, format: "%.0f")
+            Knob(title: "X軸回転（手前・奥へ倒す）", value: own(\.tiltX), range: -180...180, format: "%.0f")
+            Knob(title: "Y軸回転（横を向かせる）", value: own(\.tiltY), range: -180...180, format: "%.0f")
             Knob(title: "奥行き（大きいほど遠い）", value: own(\.z), range: -1000...4000, format: "%.0f")
             Knob(title: "不透明度", value: own(\.video.opacity), range: 0...1, format: "%.2f")
             Toggle("左右反転", isOn: own(\.flipX)); Toggle("上下反転", isOn: own(\.flipY))

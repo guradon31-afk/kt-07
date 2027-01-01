@@ -141,7 +141,7 @@ final class StageTests: XCTestCase {
         p.tracks = []; s = Stage(p); XCTAssertEqual(s.length, 3); XCTAssertEqual(s.layers(0.5).count, 1)
         XCTAssertEqual(p.freeLayer(4, 5), 1); XCTAssertEqual(p.freeLayer(3, 5), 3)
         // 分けても見た目は変わらない
-        o.travel = Travel(on: true, x: 0.4, y: -0.2, scale: 2, turn: 90, opacity: 0.5, ease: Ease(kind: .back)); o.adopt(); XCTAssertEqual(Part.each.map { o.keys($0).count }, [2, 2, 2, 0, 2, 0, 0]); o.video.opacity = 0.8; p.objects = [o]
+        o.travel = Travel(on: true, x: 0.4, y: -0.2, scale: 2, turn: 90, opacity: 0.5, ease: Ease(kind: .back)); o.adopt(); XCTAssertEqual(Part.each.map { o.keys($0).count }, [2, 2, 2, 0, 0, 2, 0, 0]); o.video.opacity = 0.8; p.objects = [o]
         let a = Stage(p); let (x, y) = try XCTUnwrap(p.split(o, at: 3.5)); p.objects = [x, y]; let b = Stage(p)
         for t in stride(from: 1.01, to: 3, by: 0.13) {
             let u = a.layers(t)[0], v = b.layers(t)[0]; l = [u, v]

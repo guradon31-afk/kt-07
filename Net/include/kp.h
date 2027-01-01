@@ -15,6 +15,8 @@ void kp_import(const uint8_t *y, int ys, const uint8_t *uv, int uvs, int w, int 
 /// m: 画面の点→元映像の点。box: 元映像の使う範囲。clip: 画面側で描いてよい範囲。
 /// 画面を縦に count 等分した index 番目だけを描く（複数のCPUで分担するため）
 void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const double *clip, double opacity, int blend, int index, int count);
+/// 遠近のある置き方で描く。m は画面の点→元映像の点の3×3の式。flat があれば、その式で移した先が frame の中にある所だけを描く
+void kp_tilt(kp_image d, kp_image s, const double *m, const double *box, const double *flat, const double *frame, double opacity, int blend, int index, int count);
 typedef struct { double bright, contrast, saturation, hue, ty, tu, tv, ku, kv, range, soft; int mono, key, blur, mosaic; } kp_look;
 /// 色や輪郭の効果。dは同じ大きさで、抜き色を使うときは透明度も用意しておく
 void kp_paint(kp_image s, const kp_look *k, kp_image d);

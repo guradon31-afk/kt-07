@@ -15,7 +15,7 @@ final class FilterTests: XCTestCase {
     func testEveryKindRuns() {
         for k in Filter.Kind.allCases {
             XCTAssertEqual(Filter.Kind.groups.flatMap(\.1).filter { $0 == k }.count, 1)
-            XCTAssertLessThanOrEqual(k.controls.count, 8)
+            XCTAssertLessThanOrEqual(k.controls.count, 10)
             for p in 0..<max(1, k.picks.count) { for g in [false, true] {
                 var f = Filter(k); f.pick = p; f.flag = g
                 let (o, x, y) = run([f])

@@ -154,7 +154,7 @@ final class SendTests: XCTestCase {
         for i in ks.indices { ks[i]["part"] = nil }; os[0]["keys"] = ks; j["objects"] = os
         let n = try decodeProject(JSONSerialization.data(withJSONObject: j)).objects[0]
         // 動く項目だけがキーになり、見た目は変わらない
-        XCTAssertEqual(Part.allCases.map { n.keys($0).count }, [0, 2, 0, 2, 0, 0, 0, 0])
+        XCTAssertEqual(Part.allCases.map { n.keys($0).count }, [0, 2, 0, 2, 0, 0, 0, 0, 0, 0, 0])
         for b in stride(from: 0.0, through: 8, by: 0.4) {
             let x = n.spot(b, s), y = o.spot(b, s)
             for (u, v) in [(x.x, y.x), (x.y, y.y), (x.w, y.w), (x.h, y.h), (x.turn, y.turn), (x.opacity, y.opacity)] { XCTAssertEqual(u, v, accuracy: 1e-6) }

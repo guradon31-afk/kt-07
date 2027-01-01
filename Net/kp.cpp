@@ -125,6 +125,49 @@ void kp_draw(kp_image d, kp_image s, const double *m, const double *box, const d
 }
 
 namespace {
+/// k は色の面なら2（座標が半分になる）
+void slab(uint8_t *d, int dw, const uint8_t *s, const uint8_t *al, int sw, int sh, const double *m, const double *b, const double *flat, const double *frame, double alpha, int blend, int k, int from, int to) {
+    const bool color = k == 2; const float mx = float(sw - 1), my = float(sh - 1), A = float(alpha * 256);
+    auto from4 = [&](const uint8_t *s, double u, double v) -> float {
+        const float x = std::max(0.f, std::min(mx, float(u))), y = std::max(0.f, std::min(my, float(v))); const int i = std::min(int(x), std::max(0, sw - 2)), j = std::min(int(y), std::max(0, sh - 2)); const float p = x - float(i), q = y - float(j);
+        const uint8_t *r = s + size_t(j) * sw + i, *e = sh > 1 ? r + sw : r; const int n = sw > 1 ? 1 : 0;
+        const float t = float(r[0]) + float(r[n] - r[0]) * p, w = float(e[0]) + float(e[n] - e[0]) * p; return t + (w - t) * q;
+    };
+    for (int y = from; y < to; y++) {
+        const double Y = (y + 0.5) * k; uint8_t *o = d + size_t(y) * dw;
+        for (int x = 0; x < dw; x++) {
+            const double X = (x + 0.5) * k, w = m[6] * X + m[7] * Y + m[8]; if (w <= 0 || w > 0.0625) continue;
+            const double i = 1 / w, u = (m[0] * X + m[1] * Y + m[2]) * i, v = (m[3] * X + m[4] * Y + m[5]) * i;
+            const double ux = (m[0] - u * m[6]) * i, uy = (m[1] - u * m[7]) * i, vx = (m[3] - v * m[6]) * i, vy = (m[4] - v * m[7]) * i, gx = std::max(1e-9, std::hypot(ux, uy) * k), gy = std::max(1e-9, std::hypot(vx, vy) * k);
+            double c = std::min(1.0, std::min(u - b[0], b[2] - u) / gx + 0.5); if (c <= 0) continue; const double cv = std::min(1.0, std::min(v - b[1], b[3] - v) / gy + 0.5); if (cv <= 0) continue; c *= cv;
+            if (flat) {
+                const double n = 1 / (flat[6] * X + flat[7] * Y + flat[8]), p = (flat[0] * X + flat[1] * Y + flat[2]) * n, q = (flat[3] * X + flat[4] * Y + flat[5]) * n;
+                if (p < frame[0] || q < frame[1] || p > frame[2] || q > frame[3]) continue;
+            }
+            // 縮んで見える所は、何点か取ってならす
+            const double wide = std::max(std::hypot(ux, vx), std::hypot(uy, vy)); const int n = wide < 1.5 ? 1 : std::min(5, int(std::ceil(wide))); float sum = 0, clear = 0;
+            for (int j = 0; j < n; j++) for (int e = 0; e < n; e++) {
+                const double a = ((e + 0.5) / n - 0.5) * k, z = ((j + 0.5) / n - 0.5) * k, su = (u + ux * a + uy * z) / k - 0.5, sv = (v + vx * a + vy * z) / k - 0.5;
+                if (al) { const float g = from4(al, su, sv); clear += g; sum += from4(s, su, sv) * g; } else sum += from4(s, su, sv);
+            }
+            float W = A * float(c); int t; if (al) { if (clear <= 0) continue; t = int(sum / clear + 0.5f); W *= clear / (255.f * float(n * n)); } else t = int(sum / float(n * n) + 0.5f);
+            const int a = o[x];
+            if (blend && !color) { const int p = std::max(0, a - 16), q = std::max(0, t - 16); t = 16 + (blend == 1 ? std::min(239, p + q) : blend == 2 ? p * q / 219 : p + q - p * q / 219); t = std::min(255, t); }
+            else if (blend) t = blend == 2 ? 128 + ((a - 128) + (t - 128)) / 2 : std::max(0, std::min(255, a + t - 128));
+            o[x] = uint8_t((float(a) * (256 - W) + float(t) * W) / 256 + 0.5f);
+        }
+    }
+}
+}
+void kp_tilt(kp_image d, kp_image s, const double *m, const double *box, const double *flat, const double *frame, double opacity, int blend, int index, int count) {
+    if (opacity <= 0) return;
+    const int a = d.h / 2 * index / count, b = d.h / 2 * (index + 1) / count; opacity = std::min(1.0, opacity); const uint8_t *ha = s.a ? s.a + size_t(s.w) * s.h : nullptr;
+    slab(d.y, d.w, s.y, s.a, s.w, s.h, m, box, flat, frame, opacity, blend, 1, a * 2, b * 2);
+    slab(d.u, d.w / 2, s.u, ha, s.w / 2, s.h / 2, m, box, flat, frame, opacity, blend, 2, a, b);
+    slab(d.v, d.w / 2, s.v, ha, s.w / 2, s.h / 2, m, box, flat, frame, opacity, blend, 2, a, b);
+}
+
+namespace {
 const int SMEAR = 8;                // 1回に混ぜる点の数。2回で64点ぶんになめらかになる
 /// 外にはみ出した所は、鏡のように折り返す
 inline float fold(float v, float n) { if (v >= 0 && v <= n) return v; v = std::fabs(v); float t = 2 * n; if (v > t) v = std::fmod(v, t); return v > n ? t - v : v; }

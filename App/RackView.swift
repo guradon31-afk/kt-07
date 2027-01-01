@@ -28,7 +28,7 @@ extension Dress {
     func pasteFilm(_ ids: Set<UUID>, replace: Bool) {
         guard let d = Recipes.shared.film else { return }
         edit { p in
-            for i in p.objects.indices where ids.contains(p.objects[i].id) && p.objects[i].kind != .cross { p.objects[i].dress.paste(d.fit(p.objects[i].kind), replace: replace) }
+            for i in p.objects.indices where ids.contains(p.objects[i].id) && p.objects[i].kind != .cross && p.objects[i].kind != .camera { p.objects[i].dress.paste(d.fit(p.objects[i].kind), replace: replace) }
             for i in p.tracks.indices where ids.contains(p.tracks[i].id) { p.tracks[i].video.dress.paste(d, replace: replace) }
         }
     }
@@ -388,7 +388,7 @@ struct SpreadView: View {
     @State private var picked: Set<UUID> = []
     @Environment(\.dismiss) private var dismiss
     var body: some View {
-        let p = editor.project, objects = p.objects.filter { $0.kind != .cross && $0.id != skip }.sorted { ($0.layer, $0.beat) < ($1.layer, $1.beat) }, tracks = p.tracks.filter { p.hasFilm($0) && $0.id != skip }
+        let p = editor.project, objects = p.objects.filter { $0.kind != .cross && $0.kind != .camera && $0.id != skip }.sorted { ($0.layer, $0.beat) < ($1.layer, $1.beat) }, tracks = p.tracks.filter { p.hasFilm($0) && $0.id != skip }
         List {
             if let d = Recipes.shared.film { Section { LabeledContent("貼り付けるもの", value: d.summary) } }
             if !objects.isEmpty {
