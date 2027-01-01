@@ -17,6 +17,7 @@ final class Projector {
     private var made = -1, rate = 0
     private final class Memory: @unchecked Sendable { var last: [UUID: (UUID, (Still, Double, Double))] = [:] }
     private let memory = Memory()
+    private(set) var waves = false; private var heard = 0
 
     init() { layer.contentsGravity = .resizeAspect; layer.backgroundColor = UIColor.black.cgColor }
 
@@ -27,7 +28,7 @@ final class Projector {
             if Task.isCancelled { return }
             let last = past
             guard let s = try? await Task.detachedValue({ Stage(p, last: last) }), !Task.isCancelled else { return }
-            past = (p, s)
+            past = (p, s); waves = p.objects.contains { $0.kind == .wave && !$0.hidden }
             if reel == nil || media != p.shownMedia || made != proxies || rate != p.video.fps {
                 let r = rate == p.video.fps ? reel ?? make(p.video.fps) : make(p.video.fps)
                 await r.open(p.shownMedia, in: dir, proxy: true)
@@ -37,13 +38,14 @@ final class Projector {
         }
     }
     private func make(_ fps: Int) -> Reel { Reel(limitMB: max(60, min(200, MediaIO.freeMemory / 6)), fps: fps) }
-    func tick(_ t: Double, playing: Bool) {
+    func tick(_ t: Double, playing: Bool, hall: Hall? = nil) {
+        if let hall, hall.stamp != heard { heard = hall.stamp; shown = -1 }       // 音ができたら描き直す
         guard let stage, let reel, t != shown else { return }
         if busy { return }
         busy = true; shown = t
         let s = stage.settings, k = (playing ? fine : 854) / Double(max(s.width, s.height)), w = Int(Double(s.width) * k), h = Int(Double(s.height) * k), memory = memory
         queue.async { [weak self] in
-            let began = CACurrentMediaTime()
+            let began = CACurrentMediaTime(); reel.hall = hall
             let c = Still(w, h), cw = Double(c.w), ch = Double(c.h), list = stage.layers(t + 0.5 / Double(max(1, s.fps)), smears: playing ? 10 : 32)
             c.back(s)
             c.draw(list, threads: 2) { l in
@@ -86,7 +88,7 @@ private struct ProjectorView: UIViewRepresentable {
     }
     func makeUIView(context: Context) -> Box {
         let b = Box(); b.layer.addSublayer(projector.layer); b.screen = projector.layer
-        b.beat = { [weak editor, weak projector] in guard let editor, let projector else { return }; projector.tick(editor.player.seconds, playing: editor.playing) }
+        b.beat = { [weak editor, weak projector] in guard let editor, let projector else { return }; projector.tick(editor.player.seconds, playing: editor.playing, hall: projector.waves ? editor.hall : nil) }
         return b
     }
     func updateUIView(_ v: Box, context: Context) {}
@@ -131,10 +133,10 @@ struct VideoView: View {
                 if padded, let o = editor.object(picked) { SpotPad(editor: editor, id: o.id).id(o.id) } else { LayerTimeline(editor: editor, picked: $picked, follow: follow, open: { detail = Pick(id: $0, track: false) }) }
             } else { tracks }
         }
-        .onAppear { projector.update(editor.project, editor.dir, proxies: editor.proxies); editor.makeProxies() }
+        .onAppear { projector.update(editor.project, editor.dir, proxies: editor.proxies); editor.openTapes(); editor.makeProxies() }
         .onChange(of: editor.proxies) { _, n in projector.update(editor.project, editor.dir, proxies: n) }
         .onChange(of: editor.project.media) { _, _ in editor.makeProxies() }
-        .onChange(of: editor.project) { _, p in projector.update(p, editor.dir, proxies: editor.proxies) }
+        .onChange(of: editor.project) { _, p in projector.update(p, editor.dir, proxies: editor.proxies); editor.openTapes() }
         .onChange(of: mode) { _, _ in picked = nil }
         .onChange(of: padded) { _, on in if !on { pad = false } }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in projector.purge() }
@@ -198,6 +200,7 @@ struct VideoView: View {
                     o.video.flip = .none; o.video.h = 0.4; o.video.w = 0.4 * Double(s.height) / Double(s.width); o.video.x = (1 - o.video.w) / 2; o.video.y = 0.3
                     picked = editor.put(o, seconds: 3)
                 }
+                Button("音声波形", systemImage: "waveform") { mode = 0; let id = editor.putWave(); picked = id; detail = Pick(id: id, track: false) }
                 Button("3Dモデル（obj・glb・stl）", systemImage: "cube") { mode = 0; models = true }
                 Button("グループ制御", systemImage: "square.stack.3d.up") { mode = 0; let id = editor.putGroup(); picked = id; detail = Pick(id: id, track: false) }
                 Button("カメラ制御", systemImage: "video") { mode = 0; let id = editor.putCamera(); picked = id; detail = Pick(id: id, track: false) }
@@ -226,7 +229,8 @@ struct VideoView: View {
     private func save(_ png: Bool) {
         let p = editor.project, d = editor.dir, t = editor.player.seconds + 0.5 / Double(max(1, editor.project.video.fps))
         if editor.playing { editor.toggle() }
-        Task { do { shot = try await Task.detachedValue { try await Drawing.snapshot(p, d, at: t, png: png) } } catch { editor.message = error.localizedDescription } }
+        let h = editor.hall
+        Task { do { shot = try await Task.detachedValue { try await Drawing.snapshot(p, d, at: t, png: png, hall: h) } } catch { editor.message = error.localizedDescription } }
     }
     private var tools: some View {
         Group {
@@ -584,8 +588,8 @@ private struct LayerTimeline: View {
         return HStack(spacing: 0) { ForEach(0..<count, id: \.self) { k in Color.clear.frame(width: max(0, min(wide, w - Double(k) * wide)), height: 1).id("p\(k)") } }.allowsHitTesting(false)
     }
 
-    private func color(_ k: ObjectKind) -> Color { switch k { case .movie: return .blue; case .image: return .green; case .text: return .orange; case .shape: return .purple; case .cross: return .pink; case .group: return .teal; case .camera: return .red; case .model: return .indigo } }
-    private func icon(_ k: ObjectKind) -> String { switch k { case .movie: return "film"; case .image: return "photo"; case .text: return "textformat"; case .shape: return "square.on.circle"; case .cross: return "arrow.right.and.line.vertical.and.arrow.left"; case .group: return "square.stack.3d.up"; case .camera: return "video"; case .model: return "cube" } }
+    private func color(_ k: ObjectKind) -> Color { switch k { case .movie: return .blue; case .image: return .green; case .text: return .orange; case .shape: return .purple; case .cross: return .pink; case .group: return .teal; case .camera: return .red; case .model: return .indigo; case .wave: return .mint } }
+    private func icon(_ k: ObjectKind) -> String { switch k { case .movie: return "film"; case .image: return "photo"; case .text: return "textformat"; case .shape: return "square.on.circle"; case .cross: return "arrow.right.and.line.vertical.and.arrow.left"; case .group: return "square.stack.3d.up"; case .camera: return "video"; case .model: return "cube"; case .wave: return "waveform" } }
     private func near(_ b: Double) -> Double { grid > 0 ? (b / grid).rounded() * grid : b }
 
     @ViewBuilder private func block(_ o: VisualObject) -> some View {
@@ -703,7 +707,7 @@ struct ObjectSheet: View {
     /// 画像には最初のページがない
     private func shown(_ o: VisualObject) -> Page { page == .main && o.kind == .image ? Page.place : page }
     private func pages(_ o: VisualObject) -> some View {
-        let n = o.dress.count, first = o.kind == .text ? "文字" : o.kind == .shape ? "図形" : o.kind == .movie ? "動画" : o.kind == .model ? "モデル" : "基本"
+        let n = o.dress.count, first = o.kind == .text ? "文字" : o.kind == .shape ? "図形" : o.kind == .movie ? "動画" : o.kind == .model ? "モデル" : o.kind == .wave ? "波形" : "基本"
         return Picker("ページ", selection: Binding(get: { shown(o) }, set: { page = $0 })) {
             if o.kind != .image { Text(first).tag(Page.main) }
             if o.kind != .group, o.kind != .camera { Text("位置").tag(Page.place) }
@@ -719,6 +723,7 @@ struct ObjectSheet: View {
         case .group: GroupSection(editor: editor, id: id)
         case .camera: CameraSection(editor: editor, id: id)
         case .model: SculptSection(editor: editor, id: id)
+        case .wave: ScopeSection(editor: editor, id: id)
         case .image, .cross: EmptyView()
         }
     }

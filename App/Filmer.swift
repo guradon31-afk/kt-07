@@ -170,7 +170,8 @@ final class Filmer {
                 if wav == nil, let m = editor.message { editor.message = nil; if m != "鳴っているトラックがありません" { throw AppError(m) } }
                 stage = "映像を作っています"
                 let report: @Sendable (Double, Double) -> Void = { v, f in Task { @MainActor in self.move(gate, v, f) } }
-                let url = try await Task.detachedValue { try await film(p, dir, s, part: part, named: !own, wav: wav, gate: gate, report: report) }
+                let old = editor.stems
+                let url = try await Task.detachedValue { try await film(p, dir, s, old, part: part, named: !own, wav: wav, gate: gate, report: report) }
                 result = url; ok = true; note = "書き出しが終わりました"
             } catch is CancellationError {} catch { self.error = error.localizedDescription; note = "失敗しました" }
             running = false; paused = false; UIApplication.shared.isIdleTimerDisabled = false
@@ -191,7 +192,7 @@ final class Filmer {
     }
 }
 
-private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, part span: ClosedRange<Double>?, named: Bool, wav: URL?, gate: Scribe.Gate, report: @escaping @Sendable (Double, Double) -> Void) async throws -> URL {
+private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, _ old: RenderCache, part span: ClosedRange<Double>?, named: Bool, wav: URL?, gate: Scribe.Gate, report: @escaping @Sendable (Double, Double) -> Void) async throws -> URL {
     let scene = Stage(p), c = s.encoding, kind = s.format, shape = kind == .gif ? s.small : s
     let sound = try wav.flatMap { u in kind == .mp4 ? try aac(u, kbps: c.audio) : nil }
     let heard = try sound?.samples ?? wav.map { Int(try AVAudioFile(forReading: $0).length) } ?? 0
@@ -202,6 +203,10 @@ private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, part span: Close
     let reel = Reel(limitMB: max(200, min(800, MediaIO.freeMemory / 3)), fps: shape.fps)
     reel.alive = { gate.pass() }
     await reel.open(p.shownMedia, in: dir)
+    if p.objects.contains(where: { $0.kind == .wave && !$0.hidden }) {
+        // 音の波形を出すときは、仕上がりと同じ音を用意する
+        let c = try await renderAll(p, old); reel.hall = Hall(p, c.stems.mapValues(\.stem), files: await Hall.open(p, dir), stamp: 0)
+    }
     try FileManager.default.createDirectory(at: Filmer.folder, withIntermediateDirectories: true)
     let safe = p.name.replacingOccurrences(of: "/", with: "-") + ((named ? span : nil).map { String(format: "_%.1f-%.1f秒", $0.lowerBound, $0.upperBound) } ?? "")
     let part = Filmer.folder.appendingPathComponent("書き出し中." + kind.file), to = Filmer.folder.appendingPathComponent((safe.isEmpty ? "video" : safe) + "." + kind.file)

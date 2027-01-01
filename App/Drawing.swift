@@ -35,7 +35,7 @@ enum Drawing {
 
     static func make(_ k: Key, file: URL?) -> Still? {
         switch k.kind {
-        case .movie, .cross, .group, .camera, .model: return nil
+        case .movie, .cross, .group, .camera, .model, .wave: return nil
         case .image:
             guard let file, let s = CGImageSourceCreateWithURL(file as CFURL, nil),
                   let i = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: max(k.w, k.h), kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
@@ -79,9 +79,10 @@ enum Drawing {
     }
 
     /// その時刻の画面を、書き出しと同じ大きさの画像にする
-    static func snapshot(_ p: Project, _ dir: URL, at t: Double, png: Bool) async throws -> URL {
+    static func snapshot(_ p: Project, _ dir: URL, at t: Double, png: Bool, hall: Hall? = nil) async throws -> URL {
         let s = p.video, reel = Reel(limitMB: max(100, min(400, MediaIO.freeMemory / 4)), fps: 60)
         await reel.open(p.shownMedia, in: dir)
+        reel.hall = hall
         let c = Still(s.width, s.height), list = Stage(p).layers(t); var cut: CGImage?
         let paint: (Still) -> Void = { d in d.draw(list) { reel.frame($0, Double(s.width), Double(s.height), wait: true) } }
         if s.clear == true, png { cut = clearImage(Still.matte(mult: false, (c, Still(s.width, s.height)), draw: paint), c.w, c.h) } else { c.fill(s); paint(c) }

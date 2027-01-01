@@ -406,6 +406,12 @@ final class Editor {
         edit { $0.objects.append(o) }
         return o.id
     }
+    /// 赤い線から最後まで、音に合わせて動く波形を置く
+    func putWave() -> UUID {
+        var o = VisualObject(name: "音声波形", kind: .wave); o.scope = Scope(); o.video.flip = .none
+        o.video.w = 0.8; o.video.h = 0.3; o.video.x = 0.1; o.video.y = 0.35
+        return put(o, seconds: max(3, length - player.seconds))
+    }
     func putModel(_ m: Media) -> UUID {
         var o = VisualObject(name: m.name, kind: .model, media: m.id); let s = project.video, n = 0.6 * Double(min(s.width, s.height))
         o.statue = Statue(); o.video.fill = false; o.video.flip = .none
@@ -618,6 +624,24 @@ final class Editor {
         }
     }
     private func load(_ ids: [UUID]) { player.load(ids.map { cache.stems[$0]?.stem ?? Bank(Stem()) }); loaded = ids; lastLoad = Date(); player.prefetch() }
+    var stems: RenderCache { cache }
+    @ObservationIgnored private var tapes: [UUID: Bank] = [:]
+    @ObservationIgnored private var taping = false
+    /// 波形の絵に使う、今の音
+    var hall: Hall {
+        var h = Hasher(); for t in project.tracks { h.combine(cache.stems[t.id]?.stamp) }; h.combine(Set(tapes.keys))
+        return Hall(project, cache.stems.mapValues(\.stem), files: tapes, stamp: h.finalize())
+    }
+    /// 波形に使うファイルを読んでおく
+    func openTapes() {
+        guard !taping, Set(tapes.keys) != project.scoped else { return }
+        taping = true; let p = project, d = dir, have = tapes
+        Task {
+            let got = (try? await Task.detachedValue { await Hall.open(p, d, have: have) }) ?? have
+            tapes = got; taping = false
+            if project.scoped != p.scoped { openTapes() }
+        }
+    }
     /// 今の再生位置の手前で鳴っていた、そのトラックの音（左右を混ぜたもの）
     func heard(_ id: UUID, _ n: Int) -> [Float] {
         var l = [Float](repeating: 0, count: n), r = l

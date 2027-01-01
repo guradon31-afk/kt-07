@@ -78,6 +78,7 @@ final class Reel: @unchecked Sendable {
     /// wait がfalseなら、まだ読めていないときはnilを返して裏で読み始める
     func frame(_ l: Layer, _ cw: Double, _ ch: Double, wait: Bool) -> (Still, Double, Double)? {
         if let s = l.stand { return model(l, s, cw, ch) }
+        if let o = l.object, let t = l.clock { return wave(o, l, t, cw, ch) }
         if let o = l.object { return drawing(o, l, cw, ch) }
         guard var k = key(l, cw, ch), let (w, h) = size(l.media) else { return nil }
         for _ in 0..<4 {
@@ -92,6 +93,17 @@ final class Reel: @unchecked Sendable {
             k.part -= 1                      // 動画の終わりを過ぎたら、最後のコマまで戻る
         }
         return nil
+    }
+    /// 波形のもとになる音
+    private var room: Hall?
+    var hall: Hall? { get { lock.withLock { room } } set { lock.withLock { room = newValue } } }
+    /// 音に合わせて動く波形。コマごとに描く
+    private func wave(_ o: VisualObject, _ l: Layer, _ t: Double, _ cw: Double, _ ch: Double) -> (Still, Double, Double)? {
+        guard let hall, l.opacity > 0.001, o.video.w > 0, o.video.h > 0 else { return nil }
+        let s = o.scope ?? Scope(), u = 1080 / Swift.max(1, Swift.min(cw, ch)), big = Swift.max(1, l.scale * Swift.max(1, l.wide) * Swift.max(1, l.gain)), k = Swift.min(2, pow(2, (log2(big) - 0.07).rounded(.up)))
+        let w = Swift.min(4096, Int((o.video.w * cw * Swift.max(1, k)).rounded(.up))), h = Swift.min(4096, Int((o.video.h * ch * Swift.max(1, k)).rounded(.up)))
+        let p = s.paint(w, h, wide: o.video.w * cw * u, tall: o.video.h * ch * u, color: o.color) { off, long in hall.hear(s, l.media, clock: t, age: l.lived, off, long) }
+        return (p, Double(p.w), Double(p.h))
     }
     /// 3Dモデル。画面と同じ大きさの、透明な所のある絵にする
     private func model(_ l: Layer, _ s: Stand, _ cw: Double, _ ch: Double) -> (Still, Double, Double)? {

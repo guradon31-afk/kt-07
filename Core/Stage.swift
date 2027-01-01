@@ -227,6 +227,7 @@ struct Layer: Equatable {
     var lens: [Double]?             // 画面の点を、置いた板の上の点へ移す式（3×3。画面の高さを1とし、中央が原点）
     var block: Block?               // 立体化
     var stand: Stand?               // 3Dモデル
+    var clock: Double?, lived = 0.0 // 波形のための、曲の中の時刻と、始まってからの秒
     var gain = 1.0, far = 0.0       // 遠近による見た目の倍率と、カメラからの距離
     var warp: Warp?                 // 場面の切り替え。ここまでに描いた画面をゆがませる
 
@@ -423,6 +424,7 @@ struct Stage {
             if let o = r.object {
                 l.flipX = o.flipX; l.flipY = o.flipY; l.turn += o.turn
                 if o.kind != .movie { l.object = o }
+                if o.kind == .wave { l.clock = t; l.lived = t - c.start }
                 if o.kind == .text, o.caption.typing.on { l.reveal = o.caption.typing.reveal(t - c.start, o.caption.letters.count) }
                 if o.leave.on, o.leave.seconds > 0, c.end - t < o.leave.seconds { l.shift(o.leave, o.leave.ease.at(1 - (c.end - t) / o.leave.seconds)) }
                 l.skewX = o.skewX; l.skewY = o.skewY
