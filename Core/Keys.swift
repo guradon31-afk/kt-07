@@ -155,10 +155,12 @@ struct Look: Codable, Equatable {
     var shadow = false, shadowX = 0.012, shadowY = 0.02, shadowAlpha = 0.5
     var shakeX = 0.0, shakeY = 0.0, shakeRate = 20.0
     var across = 1, down = 1                // 並べる数
+    var filters: [Filter]?                  // 上から順に重ねがけする効果
+    var chain: [Filter] { (filters ?? []).filter(\.on) }
     /// 画素の計算が要るか
     var paints: Bool { bright != 0 || contrast != 1 || saturation != 1 || hue != 0 || mono || blur > 0 || mosaic > 0 || key }
     /// 後ろが透けたり、隙間ができたりしうるか
-    var opens: Bool { key || left > 0 || top > 0 || right > 0 || bottom > 0 || blend != .normal || shakeX != 0 || shakeY != 0 }
+    var opens: Bool { key || left > 0 || top > 0 || right > 0 || bottom > 0 || blend != .normal || shakeX != 0 || shakeY != 0 || !chain.isEmpty }
     func shake(_ t: Double) -> (Double, Double) {
         guard shakeX != 0 || shakeY != 0 else { return (0, 0) }
         var h = UInt64(bitPattern: Int64((t * max(1, shakeRate)).rounded(.down))) &* 0x9E37_79B9_7F4A_7C15

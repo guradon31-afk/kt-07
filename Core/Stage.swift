@@ -187,6 +187,7 @@ struct Layer: Equatable {
     var scale = 1.0, dx = 0.0, dy = 0.0, turn = 0.0, opacity = 1.0
     var skewX = 0.0, skewY = 0.0
     var reveal: Double?             // 1文字ずつ出している途中の時刻
+    var age = 0.0, rest = 0.0       // 時間で変わる効果のための、始まってからと終わりまでの秒
     var warp: Warp?                 // 場面の切り替え。ここまでに描いた画面をゆがませる
 
     /// 画面全体を隙間なく覆っているか
@@ -373,6 +374,12 @@ struct Stage {
                 l.skewX = o.skewX; l.skewY = o.skewY
                 let p = r.pose(t); if !o.keys.isEmpty { l.pose(p) }
                 l.sink(o.z + p.z)
+            }
+            let chain = r.video.look.chain
+            if !chain.isEmpty {
+                let end = c.end.isFinite ? c.end : c.note, u = (t - c.start) / Swift.max(1e-6, end - c.start)
+                l.video.look.filters = chain.map { $0.at(u) }
+                if chain.contains(where: \.moves) { l.age = t - c.start; l.rest = Swift.max(0, end - t) }
             }
             let (sx, sy) = r.video.look.shake(t)
             if r.video.w > 0, r.video.h > 0 { l.dx += sx / r.video.w; l.dy += sy / r.video.h }

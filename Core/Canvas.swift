@@ -62,12 +62,19 @@ final class Still {
             let fine = hypot(g.m[3], g.m[4]) * ky
             let s = look.paints ? p.painted(look, blur: look.blur * ch * fine, mosaic: look.mosaic * ch * fine) : p
             let v = l.video
+            // 重ねがけの効果。使う範囲だけを切り出してかけるので、できた絵の位置を直して置く
+            let fx: (Still, Double, Double)? = look.chain.isEmpty ? nil : {
+                let box = [g.box[0] * kx, g.box[1] * ky, g.box[2] * kx, g.box[3] * ky], most = max(box[2] - box[0], box[3] - box[1])
+                guard box[2] - box[0] >= 1, box[3] - box[1] >= 1 else { return nil }
+                return s.filtered(look.chain, box: box, unit: fine * ch / 1080, limit: Int(min(3200, max(most, 1.5 * max(cw, ch) * fine))), age: l.age, rest: l.rest)
+            }()
             let clip = v.clip ? [(v.x * cw).rounded(), (v.y * ch).rounded(), ((v.x + v.w) * cw).rounded(), ((v.y + v.h) * ch).rounded()] : [0, 0, cw, ch]
             func put(_ s: Still, _ l: Layer, _ alpha: Double, _ blend: Blend) {
                 // 縮めて取り込んだ映像に合わせて座標を直す
                 guard let g = l.place(sw, sh, cw, ch) else { return }
-                let m = [g.m[0] * kx, g.m[1] * kx, g.m[2] * kx, g.m[3] * ky, g.m[4] * ky, g.m[5] * ky]
-                let box = [g.box[0] * kx, g.box[1] * ky, g.box[2] * kx, g.box[3] * ky], d = image, i = s.image
+                var m = [g.m[0] * kx, g.m[1] * kx, g.m[2] * kx, g.m[3] * ky, g.m[4] * ky, g.m[5] * ky]
+                var box = [g.box[0] * kx, g.box[1] * ky, g.box[2] * kx, g.box[3] * ky]; let d = image, i = s.image
+                if let fx { m[2] += fx.1; m[5] += fx.2; box = [0, 0, Double(s.w), Double(s.h)] }
                 guard box[2] > box[0], box[3] > box[1] else { return }
                 if threads <= 1 { kp_draw(d, i, m, box, clip, alpha, blend.number, 0, 1) }
                 else { DispatchQueue.concurrentPerform(iterations: threads) { n in kp_draw(d, i, m, box, clip, alpha, blend.number, Int32(n), Int32(threads)) } }
@@ -79,10 +86,10 @@ final class Still {
                 n.dx += (ox * cos(a) - oy * sin(a)) / (v.w * cw); n.dy += (ox * sin(a) + oy * cos(a)) / (v.h * ch); spots.append(n)
             } }
             if look.shadow {
-                let dark = s.shade()
+                let dark = (fx?.0 ?? s).shade()
                 for n in spots { var q = n; q.dx += look.shadowX * ch / (v.w * cw); q.dy += look.shadowY / v.h; put(dark, q, l.opacity * look.shadowAlpha, .normal) }
             }
-            for n in spots { put(s, n, l.opacity, look.blend) }
+            for n in spots { put(fx?.0 ?? s, n, l.opacity, look.blend) }
         }
     }
 }

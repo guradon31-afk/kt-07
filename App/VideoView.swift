@@ -635,6 +635,7 @@ struct ObjectSheet: View {
                     MotionSection(title: "出だしの動き", note: "現れた瞬間はこの状態で、決めた時間をかけて元の位置に戻ります", motion: bind(\.video.motion))
                     KeySection(editor: editor, id: id)
                     LookSection(look: bind(\.video.look))
+                    FilterSection(look: bind(\.video.look))
                     MotionSection(title: "消えるときの動き", note: "終わりの手前から、決めた時間をかけてこの状態になって消えます", motion: bind(\.leave))
                 }
                 Section {
@@ -961,6 +962,7 @@ struct TrackVideoSheet: View {
                 }
                 MotionSection(title: "出だしの動き", note: "音が鳴った瞬間はこの状態で映り、決めた時間をかけて元の位置に戻ります", motion: bind(\.motion))
                 LookSection(look: bind(\.look))
+                FilterSection(look: bind(\.look))
                 Section("位置と大きさ") {
                     HStack {
                         Button("全画面") { editor.editTrack(id) { $0.video.x = 0; $0.video.y = 0; $0.video.w = 1; $0.video.h = 1 } }
