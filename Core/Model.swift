@@ -25,6 +25,7 @@ struct Media: Codable, Equatable, Identifiable {
     var silent = false          // 音が入っていない
     var clear: Bool?            // 透明な所がある映像
     var origin: UUID?           // 声だけを抜き出したときの、元の動画
+    var solid: Bool { still && file.hasSuffix(".kmesh") }     // 3Dモデル
     var hasSound: Bool { !made && !still && !silent }
 }
 

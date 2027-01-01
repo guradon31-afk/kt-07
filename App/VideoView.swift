@@ -104,6 +104,7 @@ struct VideoView: View {
     @State private var photo: PhotosPickerItem?
     @State private var photos = false
     @State private var files = false
+    @State private var models = false
     @State private var shot: URL?
     @State private var hold: TrackVideo?         // 動かし始めたときの形
     @State private var held: VisualObject?
@@ -169,6 +170,7 @@ struct VideoView: View {
                 } catch { editor.message = "取り出せませんでした: \(error.localizedDescription)" }
             }
         }
+        .background(Color.clear.fileImporter(isPresented: $models, allowedContentTypes: Sculpt.types, allowsMultipleSelection: true) { r in if case .success(let u) = r { Task { if let id = await editor.addModels(u) { picked = id; if editor.message == nil { detail = Pick(id: id, track: false) } } } } })
         .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .image]) { r in if case .success(let u) = r { Task { await add(u) } } }
     }
     private func add(_ u: URL) async {
@@ -183,7 +185,7 @@ struct VideoView: View {
                 Button("写真から動画・画像", systemImage: "photo") { mode = 0; photos = true }
                 Button("ファイルから動画・画像", systemImage: "folder") { mode = 0; files = true }
                 let old = editor.project.media.filter { ($0.hasVideo || $0.still) && !$0.made }
-                if !old.isEmpty { Menu("読み込み済みから", systemImage: "tray.full") { ForEach(old) { m in Button(m.name, systemImage: m.still ? "photo" : "film") { mode = 0; Task { picked = await editor.put(m) } } } } }
+                if !old.isEmpty { Menu("読み込み済みから", systemImage: "tray.full") { ForEach(old) { m in Button(m.name, systemImage: m.solid ? "cube" : m.still ? "photo" : "film") { mode = 0; Task { picked = await editor.put(m) } } } } }
                 Button("文字", systemImage: "textformat") {
                     mode = 0
                     var o = VisualObject(name: "文字", kind: .text); o.video.fill = false; o.video.flip = .none; Drawing.wrap(&o, editor.project.video)
@@ -196,6 +198,7 @@ struct VideoView: View {
                     o.video.flip = .none; o.video.h = 0.4; o.video.w = 0.4 * Double(s.height) / Double(s.width); o.video.x = (1 - o.video.w) / 2; o.video.y = 0.3
                     picked = editor.put(o, seconds: 3)
                 }
+                Button("3Dモデル（obj・glb・stl）", systemImage: "cube") { mode = 0; models = true }
                 Button("グループ制御", systemImage: "square.stack.3d.up") { mode = 0; let id = editor.putGroup(); picked = id; detail = Pick(id: id, track: false) }
                 Button("カメラ制御", systemImage: "video") { mode = 0; let id = editor.putCamera(); picked = id; detail = Pick(id: id, track: false) }
                 Menu("トランジション", systemImage: "arrow.right.and.line.vertical.and.arrow.left") {
@@ -581,8 +584,8 @@ private struct LayerTimeline: View {
         return HStack(spacing: 0) { ForEach(0..<count, id: \.self) { k in Color.clear.frame(width: max(0, min(wide, w - Double(k) * wide)), height: 1).id("p\(k)") } }.allowsHitTesting(false)
     }
 
-    private func color(_ k: ObjectKind) -> Color { switch k { case .movie: return .blue; case .image: return .green; case .text: return .orange; case .shape: return .purple; case .cross: return .pink; case .group: return .teal; case .camera: return .red } }
-    private func icon(_ k: ObjectKind) -> String { switch k { case .movie: return "film"; case .image: return "photo"; case .text: return "textformat"; case .shape: return "square.on.circle"; case .cross: return "arrow.right.and.line.vertical.and.arrow.left"; case .group: return "square.stack.3d.up"; case .camera: return "video" } }
+    private func color(_ k: ObjectKind) -> Color { switch k { case .movie: return .blue; case .image: return .green; case .text: return .orange; case .shape: return .purple; case .cross: return .pink; case .group: return .teal; case .camera: return .red; case .model: return .indigo } }
+    private func icon(_ k: ObjectKind) -> String { switch k { case .movie: return "film"; case .image: return "photo"; case .text: return "textformat"; case .shape: return "square.on.circle"; case .cross: return "arrow.right.and.line.vertical.and.arrow.left"; case .group: return "square.stack.3d.up"; case .camera: return "video"; case .model: return "cube" } }
     private func near(_ b: Double) -> Double { grid > 0 ? (b / grid).rounded() * grid : b }
 
     @ViewBuilder private func block(_ o: VisualObject) -> some View {
@@ -700,7 +703,7 @@ struct ObjectSheet: View {
     /// 画像には最初のページがない
     private func shown(_ o: VisualObject) -> Page { page == .main && o.kind == .image ? Page.place : page }
     private func pages(_ o: VisualObject) -> some View {
-        let n = o.dress.count, first = o.kind == .text ? "文字" : o.kind == .shape ? "図形" : o.kind == .movie ? "動画" : "基本"
+        let n = o.dress.count, first = o.kind == .text ? "文字" : o.kind == .shape ? "図形" : o.kind == .movie ? "動画" : o.kind == .model ? "モデル" : "基本"
         return Picker("ページ", selection: Binding(get: { shown(o) }, set: { page = $0 })) {
             if o.kind != .image { Text(first).tag(Page.main) }
             if o.kind != .group, o.kind != .camera { Text("位置").tag(Page.place) }
@@ -715,6 +718,7 @@ struct ObjectSheet: View {
         case .movie: film(o)
         case .group: GroupSection(editor: editor, id: id)
         case .camera: CameraSection(editor: editor, id: id)
+        case .model: SculptSection(editor: editor, id: id)
         case .image, .cross: EmptyView()
         }
     }
@@ -815,7 +819,7 @@ struct ObjectSheet: View {
             }.buttonStyle(.bordered)
             Knob(title: "横の位置", value: bind(\.video.x), range: -1...1, format: "%.3f")
             Knob(title: "縦の位置", value: bind(\.video.y), range: -1...1, format: "%.3f")
-            if o.kind != .text {
+            if o.kind != .text, o.kind != .model {
                 Knob(title: "枠の幅", value: bind(\.video.w), range: 0.01...3, format: "%.3f")
                 Knob(title: "枠の高さ", value: bind(\.video.h), range: 0.01...3, format: "%.3f")
             }
@@ -823,8 +827,10 @@ struct ObjectSheet: View {
             Knob(title: "奥行き（大きいほど遠い）", value: bind(\.z), range: -1000...4000, format: "%.0f")
             Knob(title: "X軸回転（手前・奥へ倒す）", value: bind(\.tiltX), range: -180...180, format: "%.0f")
             Knob(title: "Y軸回転（横を向かせる）", value: bind(\.tiltY), range: -180...180, format: "%.0f")
-            Knob(title: "X傾斜（度）", value: bind(\.skewX), range: -85...85)
-            Knob(title: "Y傾斜（度）", value: bind(\.skewY), range: -85...85)
+            if o.kind != .model {
+                Knob(title: "X傾斜（度）", value: bind(\.skewX), range: -85...85)
+                Knob(title: "Y傾斜（度）", value: bind(\.skewY), range: -85...85)
+            }
             Knob(title: "不透明度", value: bind(\.video.opacity), range: 0...1, format: "%.2f")
             Toggle("左右反転", isOn: bind(\.flipX)); Toggle("上下反転", isOn: bind(\.flipY))
             Stepper("レイヤー：\(o.layer)（大きいほど手前）", value: bind(\.layer), in: 1...100)

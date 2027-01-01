@@ -406,7 +406,24 @@ final class Editor {
         edit { $0.objects.append(o) }
         return o.id
     }
+    func putModel(_ m: Media) -> UUID {
+        var o = VisualObject(name: m.name, kind: .model, media: m.id); let s = project.video, n = 0.6 * Double(min(s.width, s.height))
+        o.statue = Statue(); o.video.fill = false; o.video.flip = .none
+        o.video.w = n / Double(s.width); o.video.h = n / Double(s.height); o.video.x = (1 - o.video.w) / 2; o.video.y = (1 - o.video.h) / 2
+        return put(o, seconds: 3)
+    }
+    /// 3Dモデルを読み込んで置く
+    func addModels(_ urls: [URL]) async -> UUID? {
+        busy = true; defer { busy = false }
+        do {
+            let to = dir, got = try await Task.detachedValue { try Sculpt.add(urls, to: to) }
+            edit { $0.media += got.media }; var id: UUID?; for m in got.media { id = putModel(m) }
+            if let n = got.note { message = n }
+            return id
+        } catch { message = "読み込めませんでした: \(error.localizedDescription)"; return nil }
+    }
     func put(_ m: Media) async -> UUID {
+        if m.solid { return putModel(m) }
         var o = VisualObject(name: m.name, kind: m.still ? .image : .movie, media: m.id)
         if let z = await MediaIO.size(dir.appendingPathComponent(m.file), still: m.still) { o.fit(z.width, z.height, project.video) }
         o.video.fill = false; o.video.flip = .none

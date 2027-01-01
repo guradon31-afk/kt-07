@@ -1,6 +1,6 @@
 import Foundation
 
-enum ObjectKind: String, Codable, CaseIterable { case movie, image, text, shape, cross, group, camera }
+enum ObjectKind: String, Codable, CaseIterable { case movie, image, text, shape, cross, group, camera, model }
 enum Figure: String, Codable, CaseIterable, Identifiable {
     case square, round
     var id: String { rawValue }
@@ -39,6 +39,7 @@ struct VisualObject: Codable, Equatable, Identifiable {
     var tiltX = 0.0, tiltY = 0.0    // 横の軸・縦の軸まわりの回転（度）
     var flat: Bool?                 // カメラに映さず、画面に貼り付けたままにする
     var lens: Lens?                 // カメラ制御
+    var statue: Statue?             // 3Dモデル
 }
 
 extension Project {

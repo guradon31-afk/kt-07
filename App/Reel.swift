@@ -36,6 +36,8 @@ final class Reel: @unchecked Sendable {
     private var trouble: Error?
     private var stills: [Drawing.Key: (still: Still, used: Int)] = [:]
     private var files: [UUID: URL] = [:]
+    private var meshes: [UUID: (mesh: Mesh?, used: Int)] = [:]
+    private var poses: [UUID: (stand: Stand, still: Still)] = [:]      // 置いたものごとの、最後に描いた絵
     private let limit: Int, fps: Double
     private let loader = DispatchQueue(label: "reel", qos: .userInitiated, attributes: .concurrent)
     /// falseになったら待つのをやめる
@@ -59,7 +61,7 @@ final class Reel: @unchecked Sendable {
         }
     }
     var error: Error? { lock.withLock { trouble } }
-    func purge() { lock.withLock { parts = [:]; stills = [:]; total = 0 } }
+    func purge() { lock.withLock { parts = [:]; stills = [:]; meshes = [:]; poses = [:]; total = 0 } }
 
     /// 回転を直した後の元の大きさ
     func size(_ id: UUID) -> (Double, Double)? {
@@ -75,6 +77,7 @@ final class Reel: @unchecked Sendable {
 
     /// wait がfalseなら、まだ読めていないときはnilを返して裏で読み始める
     func frame(_ l: Layer, _ cw: Double, _ ch: Double, wait: Bool) -> (Still, Double, Double)? {
+        if let s = l.stand { return model(l, s, cw, ch) }
         if let o = l.object { return drawing(o, l, cw, ch) }
         guard var k = key(l, cw, ch), let (w, h) = size(l.media) else { return nil }
         for _ in 0..<4 {
@@ -89,6 +92,24 @@ final class Reel: @unchecked Sendable {
             k.part -= 1                      // 動画の終わりを過ぎたら、最後のコマまで戻る
         }
         return nil
+    }
+    /// 3Dモデル。画面と同じ大きさの、透明な所のある絵にする
+    private func model(_ l: Layer, _ s: Stand, _ cw: Double, _ ch: Double) -> (Still, Double, Double)? {
+        guard l.opacity > 0.001 else { return nil }
+        let w = Swift.max(2, Int(cw)) & ~1, h = Swift.max(2, Int(ch)) & ~1
+        if let p = lock.withLock({ poses[l.track] }), p.stand == s, p.still.w == w, p.still.h == h { return (p.still, Double(w), Double(h)) }
+        var mesh: Mesh?
+        if let m = lock.withLock({ () -> (mesh: Mesh?, used: Int)? in clock += 1; meshes[l.media]?.used = clock; return meshes[l.media] }) { mesh = m.mesh } else {
+            guard let u = lock.withLock({ files[l.media] }) else { return nil }
+            mesh = Sculpt.open(u)
+            lock.withLock {
+                clock += 1; meshes[l.media] = (mesh, clock)
+                while meshes.count > 1, meshes.values.reduce(0, { $0 + ($1.mesh?.size ?? 0) }) > limit, let old = meshes.filter({ $0.key != l.media }).min(by: { $0.value.used < $1.value.used }) { meshes[old.key] = nil }
+            }
+        }
+        guard let still = mesh?.draw(s, w, h) else { return nil }
+        lock.withLock { if poses.count > 6 { poses = [:] }; poses[l.track] = (s, still) }
+        return (still, Double(w), Double(h))
     }
     /// 画像・文字・図形。一度作ったものは使い回す
     private func drawing(_ o: VisualObject, _ l: Layer, _ cw: Double, _ ch: Double) -> (Still, Double, Double)? {

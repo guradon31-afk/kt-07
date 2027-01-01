@@ -98,7 +98,7 @@ import UniformTypeIdentifiers
             return tmp
         } catch { try? FileManager.default.removeItem(at: tmp); throw error }
     }
-    nonisolated private static func body(_ e: ZipEntry, _ d: Data) -> Data? {
+    nonisolated static func body(_ e: ZipEntry, _ d: Data) -> Data? {
         let a = d.startIndex + e.body.lowerBound, src = d[a..<(a + e.body.count)]
         if !e.packed { return Data(src) }
         var out = Data(count: e.size)

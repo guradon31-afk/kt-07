@@ -130,6 +130,28 @@ extension Stage {
         if l.lens == nil || l.far < -4 * s { l.opacity = 0 }
         return l
     }
+    /// 3Dモデルの置き方。画面いっぱいの1枚の絵として描くので、効果は画面に対してかかる
+    func model(_ r: Row, _ c: Cue, _ owners: [(Row, Cue)], _ cam: (Row, Cue)?, _ t: Double) -> Layer {
+        let n = world(r, c, owners, t), s = unit, root = n.root, p = n.p; var l = n.layer; let v = l.video, look = r.object?.statue ?? Statue()
+        // 枠の短い方に、モデルの一番長い辺を合わせる。モデルは上と手前が正、画面は下と奥が正
+        let k: Double = Swift.min(v.w * wide, v.h) * s * l.scale * v.zoom
+        var a = n.a * Grid3.turn(0, 0, l.turn) * Grid3.scale(l.flipX ? -k * l.wide : k * l.wide, l.flipY ? k : -k, -k), at: [Double], focal = 1024.0, x = 0.0, y = 0.0
+        if look.zUp { a = a * Grid3(m: [1, 0, 0, 0, 0, 1, 0, -1, 0]) }
+        var sun = Solid(lightX: look.lightX, lightY: look.lightY).sun
+        if let (cr, cc) = cam {
+            let w = self.look(cr, cc, Swift.max(cc.start, t)); a = w.turn * a; at = w.turn.at(zip(p, w.at).map(-)); focal = w.focal; sun = w.turn.at(sun)
+            let g = cr.object?.lens ?? Lens(), haze = Swift.max(0, g.haze + cr.pose(Swift.max(cc.start, t)).haze)
+            if haze > 0 { l.video.look.blur += haze * abs(at[2] - w.focus) / 1000 / s }
+        } else {
+            let f = depth(root[2]); x = root[0] * f; y = root[1] * f; at = [p[0] - root[0], p[1] - root[1], p[2] + 1024]
+        }
+        l.far = at[2]; l.gain = 1
+        var m: [Double] = []; for i in 0..<3 { m += a.m[(i * 3)..<(i * 3 + 3)]; m.append(at[i]) }
+        l.stand = Stand(m: m, focal: focal, x: x, y: y, tall: s, sun: sun, look: look)
+        var full = TrackVideo(); full.look = l.video.look; full.look.solid = nil; full.x = 0; full.y = 0; full.w = 1; full.h = 1; full.fill = true; full.flip = .none; full.order = l.video.order
+        l.video = full; l.dx = 0; l.dy = 0; l.scale = 1; l.turn = 0; l.wide = 1; l.skewX = 0; l.skewY = 0; l.flipX = false; l.flipY = false
+        return l
+    }
     /// 同じカメラで続けて映すものを、遠い順に並べ替える
     func sorted(_ all: [(layer: Layer, camera: UUID?)]) -> [Layer] {
         if cameras.isEmpty { return all.map(\.layer) }
@@ -162,10 +184,12 @@ extension Project {
     /// 立体に置いたものの、画面に見える4つの角（画面に対する割合）と見た目の倍率。平らに置いたものなら nil
     func outline(_ o: VisualObject, at t: Double) -> (points: [(x: Double, y: Double)], scale: Double)? {
         let help = objects.filter { $0.kind == .group || $0.kind == .camera }, aims = Set(help.compactMap { $0.lens?.target })
-        guard o.kind != .camera, o.kind != .cross, !help.isEmpty || o.tilts || o.video.look.solid?.on == true else { return nil }
+        guard o.kind != .camera, o.kind != .cross, !help.isEmpty || (o.kind != .model && o.tilts) || o.video.look.solid?.on == true else { return nil }
         var p = Project(name: ""); p.tempo = tempo; p.video = video; p.media = media; p.objects = help.filter { $0.id != o.id } + objects.filter { aims.contains($0.layer) && $0.kind != .group && $0.kind != .camera && $0.id != o.id }
         // グループの枠も見られるように、ただの板として置く
-        var q = o; q.hidden = false; q.kind = .shape; q.group = nil; p.objects.append(q)
+        // モデルの枠は、いつも正面を向けて見せる
+        var q = o; if o.kind == .model { q.tiltX = 0; q.tiltY = 0; q.turn = 0; q.keys.removeAll { $0.part == .tilt || $0.part == .turn }; q.video.look.solid = nil }
+        q.hidden = false; q.kind = .shape; q.group = nil; p.objects.append(q)
         let s = Stage(p); guard let r = s.rows.first(where: { $0.id == o.id }), let c = s.cue(r, t) else { return nil }
         let l = s.placed(r, c, s.owners(o.layer, track: false, t), s.camera(r, t), t), w = Double(video.width), h = Double(video.height)
         guard let g = l.flat(w, h)?.inverse, let m = l.place(l.video.w * w, l.video.h * h, w, h), let b = Grid3(m: m.m + [0, 0, 1]).inverse else { return nil }

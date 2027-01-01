@@ -304,7 +304,7 @@ struct DressSection: View {
         }
     }
     private var entries: [(String, [EffectShelf.Entry])] {
-        let own = dress.offered.filter { !group || [.enter, .leave, .smear].contains($0) }
+        let model = editor.object(id)?.kind == .model, own = dress.offered.filter { group ? [.enter, .leave, .smear].contains($0) : !model || ![.solid, .smear, .tile].contains($0) }
         let a = own.map { b in EffectShelf.Entry(id: b.rawValue, name: b.label, note: b.note, have: dress.has(b)) { dress.add(b) } }
         return [("動き・色・切り抜き（1つずつ）", a)] + Filter.Kind.groups.map { g in
             (g.0, g.1.map { k in EffectShelf.Entry(id: "\(k)", name: k.label, note: k.note, have: false) { put(filters + [Filter(k)]) } })

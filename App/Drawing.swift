@@ -35,7 +35,7 @@ enum Drawing {
 
     static func make(_ k: Key, file: URL?) -> Still? {
         switch k.kind {
-        case .movie, .cross, .group, .camera: return nil
+        case .movie, .cross, .group, .camera, .model: return nil
         case .image:
             guard let file, let s = CGImageSourceCreateWithURL(file as CFURL, nil),
                   let i = CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: max(k.w, k.h), kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { return nil }
