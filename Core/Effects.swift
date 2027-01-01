@@ -99,7 +99,8 @@ extension Effects {
         }
     }
 
-    func isOn(_ x: FX) -> Bool {
+    func isOn(_ x: FX) -> Bool { resting?.contains(x) != true && raw(x) }
+    func raw(_ x: FX) -> Bool {
         switch x {
         case .kero: return kero.on
         case .eq: return eq.works

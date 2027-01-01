@@ -156,7 +156,7 @@ extension Editor {
                     let name = "made-\(id).wav"; _ = try saveSound(s, home.appendingPathComponent(name)); return (name, film == nil)
                 }
                 if !ok { lost = true }
-                let m = Media(name: c.name, file: file, duration: b - a, hasVideo: file.hasSuffix(".mov"), made: true)
+                let m = Media(name: c.name, file: file, duration: b - a, hasVideo: file.hasSuffix(".mov"), made: true, clear: file.hasSuffix(".mov") ? f.film?.clear : nil)
                 var n = c; n.media = m.id; n.vowel = max(0, c.vowel - a); n.start = 0; n.end = b - a; n.raw = nil
                 if var e = c.edit?.fitted(start: a, end: b) { e.start = 0; e.end = b - a; n.edit = e }
                 out.append(n); new.append(m)
@@ -189,7 +189,7 @@ extension Editor {
             return out
         }
         if film != nil, r.contains(where: { !$0.1 }) { message = "動画の形式の都合で、音だけのファイルとして保存しました。切り出すと、元の映像は付きます" }
-        return zip(["vocal_", "inst_"], r).map { t, x in Media(name: t + name, file: x.0, duration: sec, hasVideo: x.1, made: made, origin: x.1 ? nil : film?.id) }
+        return zip(["vocal_", "inst_"], r).map { t, x in Media(name: t + name, file: x.0, duration: sec, hasVideo: x.1, made: made, origin: x.1 ? nil : film?.id, clear: x.1 ? film?.clear : nil) }
     }
     /// 元の動画・音声を声と伴奏に分け、一覧に加える
     func extract(_ m: Media, keep: @escaping (Double) -> Bool) async throws -> [Media] {

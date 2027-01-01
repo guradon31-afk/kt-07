@@ -97,7 +97,7 @@ struct ArrangeView: View {
         .sheet(item: $cutting) { c in ClipEditor(editor: editor, clip: c) }
         .sheet(item: $settings) { t in TrackSettings(editor: editor, id: t.id) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
-        .sheet(item: $fx) { t in EffectsSheet(fx: editor.bind(t.id, \.fx, Effects()), editor: editor, track: t.id).presentationDetents([.medium, .large]) }
+        .sheet(item: $fx) { t in SoundRack(fx: editor.bind(t.id, \.fx, Effects()), title: t.name, editor: editor, track: t.id, alone: true).presentationDetents([.medium, .large]) }
         .fileImporter(isPresented: $files, allowedContentTypes: [.movie, .audio]) { r in
             guard case .success(let u) = r else { return }
             Task { if let m = await editor.addMedia(u) { editor.place(media: m) } }
@@ -253,6 +253,14 @@ struct ArrangeView: View {
                     Button("最初の状態に戻す", systemImage: "arrow.uturn.backward") { let p = editor.picked; editor.edit { $0.resetFades(p) } }
                 }.disabled(editor.picked.isEmpty)
                 act("コピー", "doc.on.doc", !editor.picked.isEmpty || editor.range != nil) { editor.copyPicked() }
+                more("エフェクト", "fx") {
+                    Button("エフェクトをコピー", systemImage: "doc.on.doc") { if let f = editor.pickedItems.first?.fx, !f.rack().isEmpty { Recipes.shared.sound = f } else { editor.message = "選んだ音声にはエフェクトがありません" } }
+                    Section(Recipes.shared.sound.map { "コピー中：" + $0.summary } ?? "まだコピーしていません") {
+                        Button("貼り付け（今のものに足す）", systemImage: "plus") { editor.pasteSound(editor.picked, replace: false) }
+                        Button("貼り付け（入れ替える）", systemImage: "arrow.triangle.2.circlepath") { editor.pasteSound(editor.picked, replace: true) }
+                    }.disabled(Recipes.shared.sound == nil)
+                    Button("エフェクトを全部外す", systemImage: "xmark", role: .destructive) { editor.editItems(editor.picked) { $0.fx = nil } }
+                }.disabled(editor.picked.isEmpty)
                 act("貼り付け", "doc.on.clipboard", ClipBoard.shared.item != nil) { editor.paste() }
                 act("複製", "plus.square.on.square", !editor.picked.isEmpty) { editor.duplicatePicked() }
                 act("削除", "trash", !editor.picked.isEmpty) { editor.deletePicked() }

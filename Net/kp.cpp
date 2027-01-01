@@ -236,6 +236,33 @@ void kp_alpha(const uint8_t *p, int stride, kp_image d) {
     }
 }
 
+void kp_matte(kp_image s, kp_image o, uint8_t *out, int stride, int mult) {
+    for (int y = 0; y < s.h; y++) {
+        const size_t c = size_t(y / 2) * (s.w / 2); const uint8_t *l = s.y + size_t(y) * s.w, *m = o.y + size_t(y) * s.w; uint8_t *q = out + size_t(y) * stride;
+        for (int x = 0; x < s.w; x++, q += 4) {
+            const float a = std::max(0.f, std::min(1.f, 1 - float(int(m[x]) - int(l[x])) / 219)), Y = float(l[x] - 16) / 219, u = float(s.u[c + x / 2] - 128) / 224, v = float(s.v[c + x / 2] - 128) / 224;
+            if (a < 0.004f) { q[0] = q[1] = q[2] = q[3] = 0; continue; }
+            const float k = mult ? 255 : 255 / a, top = mult ? a * 255 : 255; auto b = [&](float t) { return uint8_t(std::max(0.f, std::min(top, t * k)) + 0.5f); };
+            q[0] = b(Y + 1.5748f * v); q[1] = b(Y - 0.187324f * u - 0.468124f * v); q[2] = b(Y + 1.8556f * u); q[3] = uint8_t(a * 255 + 0.5f);
+        }
+    }
+}
+void kp_checker(kp_image d, int n) {
+    n = std::max(2, n); for (int y = 0; y < d.h; y++) for (int x = 0; x < d.w; x++) d.y[size_t(y) * d.w + x] = (x / n + y / n) & 1 ? 90 : 62;
+    memset(d.u, 128, size_t(d.w) * d.h / 4); memset(d.v, 128, size_t(d.w) * d.h / 4);
+}
+void kp_import4(const uint8_t *p, int stride, int w, int h, int k, int turn, int straight, kp_image d) {
+    int a = std::max(2, (w >> k) & ~1), b = std::max(2, (h >> k) & ~1); while (k > 0 && ((a << k) > w || (b << k) > h)) k--;
+    const int n = 1 << k, half = (1 << (2 * k)) >> 1; std::vector<uint8_t> t(size_t(d.w) * d.h * 4);
+    for (int y = 0; y < b; y++) for (int x = 0; x < a; x++) {
+        uint32_t s[4] = {0, 0, 0, 0};
+        for (int j = 0; j < n; j++) { const uint8_t *q = p + size_t(std::min(h - 1, y * n + j)) * stride; for (int i = 0; i < n; i++) { const uint8_t *c = q + std::min(w - 1, x * n + i) * 4; const uint32_t A = c[3]; for (int e = 0; e < 3; e++) s[e] += straight ? (c[2 - e] * A + 127) / 255 : c[2 - e]; s[3] += A; } }
+        int u = x, v = y; switch (turn & 3) { case 1: u = b - 1 - y; v = x; break; case 2: u = a - 1 - x; v = b - 1 - y; break; case 3: u = y; v = a - 1 - x; break; default: break; }
+        if (u < d.w && v < d.h) for (int e = 0; e < 4; e++) t[(size_t(v) * d.w + u) * 4 + e] = uint8_t((s[e] + half) >> (2 * k));
+    }
+    kp_alpha(t.data(), d.w * 4, d);
+}
+
 namespace {
 /// 幅 2r+1 の平均を3回かける（なめらかなぼかしに近い）
 void box3(std::vector<float> &p, int w, int h, int r) {

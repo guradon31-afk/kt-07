@@ -156,6 +156,36 @@ struct VideoSettings: Codable, Equatable {
     var width = 1920, height = 1080, fps = 30
     var red = 0.0, green = 0.0, blue = 0.0
     var encoding = Encoding()
+    var clear: Bool?                // 背景を透明にする
+    var output: Output?             // 書き出す形
+    var gif: GifShape?
+    var format: Output { output ?? .mp4 }
+
+    static let sizes: [(name: String, w: Int, h: Int)] = [
+        ("横長 フルHD", 1920, 1080), ("横長 HD", 1280, 720), ("横長 2.5K", 2560, 1440), ("横長 4K", 3840, 2160),
+        ("昔のテレビ 4:3", 1440, 1080), ("昔のテレビ 小", 960, 720), ("昔の動画サイト", 640, 480), ("縦長（ショート）", 1080, 1920), ("正方形", 1080, 1080),
+    ]
+    /// 大きさを、作れる範囲の偶数にそろえる
+    static func even(_ v: Int) -> Int { max(16, min(4096, v)) / 2 * 2 }
+    /// GIFにするときの大きさとコマ数
+    var small: VideoSettings {
+        var s = self; let g = gif ?? GifShape(), k = min(1, Double(g.width) / Double(max(1, width)))
+        s.width = VideoSettings.even(Int((Double(width) * k).rounded())); s.height = VideoSettings.even(Int((Double(height) * k).rounded())); s.fps = g.fps
+        return s
+    }
+}
+enum Output: String, Codable, CaseIterable, Identifiable {
+    case mp4, alpha, prores, gif
+    var id: String { rawValue }
+    var label: String { switch self { case .mp4: return "MP4"; case .alpha: return "透過MOV"; case .prores: return "ProRes"; case .gif: return "GIF" } }
+    var file: String { switch self { case .mp4: return "mp4"; case .alpha, .prores: return "mov"; case .gif: return "gif" } }
+}
+struct GifShape: Codable, Equatable {
+    var width = 480, fps = 20
+    var dither = true, loop = true
+    static let rates = [10, 15, 20, 25, 33, 50]
+    /// i コマ目を見せる長さ（1/100秒）。端数は次へ繰り越し、全体の速さをずらさない
+    static func delay(_ i: Int, _ fps: Int) -> Int32 { let d = 100.0 / Double(max(1, fps)); return Int32((Double(i + 1) * d).rounded() - (Double(i) * d).rounded()) }
 }
 
 // MARK: 音符から映像の出番を作る
@@ -344,6 +374,7 @@ struct Stage {
         }
         for o in p.objects { if let c = p.cue(o) { var v = o.video; v.order = o.layer; rows.append(Row(id: o.id, video: v, cues: [c], object: o, times: o.keys.map { p.seconds(o.beat + $0.at) })) } }
         rows = rows.enumerated().sorted { ($0.element.video.order, $0.offset) < ($1.element.video.order, $1.offset) }.map(\.element)
+        for i in rows.indices where rows[i].video.look.resting != nil || rows[i].video.look.added != nil { rows[i].video.look = rows[i].video.look.live }
         groups = rows.filter { $0.object?.kind == .group }; rows.removeAll { $0.object?.kind == .group }
         length = rows.flatMap(\.cues).map(\.note).max() ?? 0
     }

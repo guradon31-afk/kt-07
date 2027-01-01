@@ -33,6 +33,12 @@ void kp_keep(kp_image d, int x0, int y0, int x1, int y1, uint8_t *to);
 void kp_back(kp_image d, int x0, int y0, int x1, int y1, const uint8_t *from);
 void kp_gather(kp_image d, int x0, int y0, int x1, int y1, uint32_t weight, uint32_t *sum);
 void kp_settle(kp_image d, int x0, int y0, int x1, int y1, const uint32_t *sum);
+/// 同じ絵を黒と白の背景に描いたものから、透明度つきのRGBAを求める。mult が1なら色に透明度を掛けたまま渡す
+void kp_matte(kp_image black, kp_image white, uint8_t *rgba, int stride, int mult);
+/// 透明なことを示す市松模様
+void kp_checker(kp_image d, int cell);
+/// 透明度つきのBGRAを、縮めて回して取り込む。straight は色に透明度が掛かっていないとき1
+void kp_import4(const uint8_t *bgra, int stride, int w, int h, int shift, int turn, int straight, kp_image d);
 /// 2つの波形の似ている度合い
 void kv_dot(const float *a, const float *b, int n, float *out);
 void kp_rgba(kp_image s, uint8_t *out, int stride);

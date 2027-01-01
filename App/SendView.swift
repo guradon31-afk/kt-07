@@ -89,8 +89,7 @@ struct KeroSection: View {
     private static let names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
     var body: some View {
         Section {
-            Toggle("使う", isOn: $k.on)
-            if k.on {
+            Group {
                 if let editor, let track { source(editor, track) }
                 Toggle("音階に合わせる（Scale）", isOn: $k.toScale)
                 if k.toScale { keys }
@@ -111,7 +110,7 @@ struct KeroSection: View {
                 Button("ピッチ補正を初期値に戻す") { k = Kero(on: true) }
             }
         } header: { Text("ピッチ補正（KeroVee型）") } footer: {
-            if k.on { Text("声が1つだけの音に使います。和音や伴奏の入った音では、うまく合いません") }
+            Group { Text("声が1つだけの音に使います。和音や伴奏の入った音では、うまく合いません") }
         }
     }
     @ViewBuilder private func source(_ editor: Editor, _ track: UUID) -> some View {

@@ -615,7 +615,7 @@ final class Editor {
 
     /// プレビュー用の軽い映像を、足りない分だけ順に作る
     func makeProxies() {
-        guard !proxying, !Filmer.shared.running, let m = project.media.first(where: { $0.hasVideo && !($0.made && $0.duration < 5) && !Proxy.ready($0.id, dir) && !failed.contains($0.id) }) else { return }
+        guard !proxying, !Filmer.shared.running, let m = project.media.first(where: { $0.hasVideo && $0.clear != true && !($0.made && $0.duration < 5) && !Proxy.ready($0.id, dir) && !failed.contains($0.id) }) else { return }
         proxying = true; let d = dir
         Task {
             do { try await Task.detachedValue { try await Proxy.make(m, d) }; proxies += 1 } catch { failed.insert(m.id) }

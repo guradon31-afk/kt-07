@@ -19,11 +19,11 @@ struct MixerView: View {
             .onChange(of: editor.selected) { _, id in withAnimation { reader.scrollTo(id) } }
         }
         .sheet(isPresented: $masterFX) {
-            MasterSheet(editor: editor)
+            SoundRack(fx: Binding(get: { editor.project.masterRack }, set: { v in editor.edit { $0.masterRack = v } }), title: "マスター", editor: editor, scope: EQScope(editor: editor, track: nil), all: FX.master, alone: true)
                 .presentationDetents([.medium, .large])
         }
         .sheet(item: $send) { t in SendSheet(editor: editor, id: t.id).presentationDetents([.medium, .large]) }
-        .sheet(item: $fx) { t in EffectsSheet(fx: editor.bind(t.id, \.fx, Effects()), editor: editor, track: t.id).presentationDetents([.medium, .large]) }
+        .sheet(item: $fx) { t in SoundRack(fx: editor.bind(t.id, \.fx, Effects()), title: t.name, editor: editor, track: t.id, alone: true).presentationDetents([.medium, .large]) }
     }
     private var master: some View {
         VStack(spacing: 4) {
@@ -195,8 +195,7 @@ struct OTTSection: View {
     @Binding var o: OTT
     var body: some View {
         Section {
-            Toggle("使う", isOn: $o.on)
-            if o.on {
+            Group {
                 Knob(title: "Depth 混ぜ具合（%）", value: $o.depth, range: 0...100, format: "%.0f")
                 HStack {
                     ForEach([10.0, 20, 30, 50, 100], id: \.self) { v in Button(String(format: "%.0f", v)) { o.depth = v }.buttonStyle(.bordered) }
@@ -221,8 +220,7 @@ struct PeakSection: View {
     @Binding var peak: Peak
     var body: some View {
         Section {
-            Toggle("使う", isOn: $peak.on)
-            if peak.on {
+            Group {
                 Knob(title: "しきい値（dB）", value: $peak.threshold, range: -30...0)
                 Knob(title: "天井（dB）", value: $peak.ceiling, range: -30...0)
                 Knob(title: "戻り（ms）", value: $peak.release, range: 1...1000, format: "%.0f")
@@ -235,8 +233,7 @@ struct ChorusSection: View {
     @Binding var c: Chorus
     var body: some View {
         Section {
-            Toggle("使う", isOn: $c.on)
-            if c.on {
+            Group {
                 Stepper("声の数: \(c.voices)", value: $c.voices, in: 1...6)
                 Knob(title: "コーラスの量（%）", value: $c.wet, range: 0...100, format: "%.0f")
                 Knob(title: "原音の量（%）", value: $c.dry, range: 0...100, format: "%.0f")
@@ -259,8 +256,7 @@ struct ReverbSection: View {
     @Binding var r: Reverb
     var body: some View {
         Section {
-            Toggle("使う", isOn: $r.on)
-            if r.on {
+            Group {
                 Picker("種類", selection: Binding(get: { r.kind }, set: { r.pick($0) })) { ForEach(Reverb.Kind.allCases) { Text($0.label).tag($0) } }
                 Knob(title: "響きの量（%）", value: $r.wet, range: 0...100, format: "%.0f")
                 Knob(title: "原音の量（%）", value: $r.dry, range: 0...100, format: "%.0f")
@@ -276,7 +272,7 @@ struct ReverbSection: View {
                     Knob(title: "高音カット（Hz）", value: $r.highCut, range: 1000...20000, format: "%.0f")
                 }
             }
-        } header: { Text("リバーブ") } footer: { if r.on, r.kind == .karma { Text("本物のWetの目盛り（0〜127）は、1.27で割ると響きの量（%）になります。Wet 30なら24%、100なら79%です。本物のDecay 19が1.5秒にあたります") } }
+        } header: { Text("リバーブ") } footer: { if r.kind == .karma { Text("本物のWetの目盛り（0〜127）は、1.27で割ると響きの量（%）になります。Wet 30なら24%、100なら79%です。本物のDecay 19が1.5秒にあたります") } }
     }
 }
 
@@ -284,8 +280,7 @@ struct MaxSection: View {
     @Binding var m: LoudMax
     var body: some View {
         Section {
-            Toggle("使う", isOn: $m.on)
-            if m.on {
+            Group {
                 Knob(title: "Thresh しきい値（dB）", value: Binding(get: { m.threshold }, set: { v in
                     if m.link { m.output = max(-30, min(0, m.output + v - m.threshold)) }
                     m.threshold = v
@@ -298,105 +293,3 @@ struct MaxSection: View {
     }
 }
 
-/// 効果の順番。矢印か、長押ししてドラッグで並べ替える
-struct OrderSection: View {
-    @Binding var order: [FX]
-    let all: [FX]
-    let isOn: (FX) -> Bool
-    var presets: [(String, [FX])] = []
-    private var list: [FX] { FX.tidy(order, all) }
-    private func move(_ x: FX, _ by: Int) { var o = list; o.shift(x, by); order = o }
-    var body: some View {
-        Section {
-            ForEach(Array(list.enumerated()), id: \.element.id) { i, x in
-                HStack(spacing: 12) {
-                    Text("\(i + 1)").monospacedDigit().foregroundStyle(.secondary).frame(width: 18)
-                    Circle().fill(isOn(x) ? Color.green : Color(white: 0.35)).frame(width: 9, height: 9)
-                    Text(x.label).foregroundStyle(isOn(x) ? Color.primary : Color.secondary)
-                    Spacer()
-                    Button("上へ", systemImage: "chevron.up") { move(x, -1) }.disabled(i == 0)
-                    Button("下へ", systemImage: "chevron.down") { move(x, 1) }.disabled(i == list.count - 1)
-                }
-                .labelStyle(.iconOnly).buttonStyle(.borderless)
-                .accessibilityElement(children: .contain).accessibilityLabel("\(i + 1)番目 \(x.label)")
-            }
-            .onMove { a, b in var o = list; o.move(fromOffsets: a, toOffset: b); order = o }
-            if !presets.isEmpty {
-                HStack { ForEach(presets, id: \.0) { p in Button(p.0) { order = p.1 }.buttonStyle(.bordered) } }
-            }
-        } header: { Text("かける順番") } footer: { Text("上から順にかかります。緑の丸は使っている効果です") }
-    }
-}
-
-struct MasterSheet: View {
-    let editor: Editor
-    private func bind<T>(_ k: WritableKeyPath<Project, T>) -> Binding<T> {
-        Binding(get: { editor.project[keyPath: k] }, set: { v in editor.edit { $0[keyPath: k] = v } })
-    }
-    private func isOn(_ x: FX) -> Bool {
-        let p = editor.project
-        switch x { case .eq: return p.eq.works; case .ott: return p.ott.on; case .shock: return !p.shock.isOff; case .peak: return p.peak.on; default: return p.max.on }
-    }
-    var body: some View {
-        Form {
-            OrderSection(order: bind(\.masterOrder), all: FX.master, isOn: isOn)
-            ForEach(FX.tidy(editor.project.masterOrder, FX.master)) { x in
-                switch x {
-                case .eq: EQSection(eq: bind(\.eq), scope: EQScope(editor: editor, track: nil))
-                case .ott: OTTSection(o: bind(\.ott))
-                case .shock: ShockSection(shock: bind(\.shock))
-                case .peak: PeakSection(peak: bind(\.peak))
-                default: MaxSection(m: bind(\.max))
-                }
-            }
-        }
-    }
-}
-
-struct EffectsSheet: View {
-    @Binding var fx: Effects
-    var editor: Editor?
-    var track: UUID?             // トラックのエフェクトなら、音符を受け取れる
-    var scope: EQScope?          // アイテムのエフェクトで、音の成分を見るトラック
-    var body: some View {
-        Form {
-            OrderSection(order: $fx.order, all: FX.standard, isOn: { fx.isOn($0) },
-                         presets: [("標準", FX.standard), ("声を前に出す", FX.voice)])
-            ForEach(FX.tidy(fx.order, FX.standard)) { x in section(x) }
-            Button("全部元に戻す") { fx = Effects() }
-        }
-    }
-    @ViewBuilder private func section(_ x: FX) -> some View {
-        switch x {
-        case .kero: KeroSection(k: $fx.kero, editor: editor, track: track)
-        case .eq: EQSection(eq: $fx.eq, scope: scope ?? editor.flatMap { e in track.map { EQScope(editor: e, track: $0) } })
-        case .attack: attack
-        case .comp: comp
-        case .ott: OTTSection(o: $fx.ott)
-        case .chorus: ChorusSection(c: $fx.chorus)
-        case .reverb: ReverbSection(r: $fx.reverb)
-        case .shock: ShockSection(shock: $fx.shock)
-        case .peak: PeakSection(peak: $fx.peak)
-        case .max: MaxSection(m: $fx.max)
-        }
-    }
-    private var attack: some View {
-        Section {
-            Knob(title: "アタック（%）", value: $fx.attack, range: -100...100, format: "%+.0f")
-            HStack {
-                ForEach([0.0, 10, 30, 60, 100], id: \.self) { v in
-                    Button(String(format: "%.0f", v)) { fx.attack = v }.buttonStyle(.bordered)
-                }
-            }
-            Knob(title: "余韻（%）", value: $fx.sustain, range: -100...100, format: "%+.0f")
-        } header: { Text("アタック") } footer: { Text("右へ回すほど、音の出だしだけが強くなります（Attack Knob型。100%が最大で、出だしの音量は最大5.9倍）。マイナスにすると柔らかくなります") }
-    }
-    private var comp: some View {
-        Section("コンプレッサー") {
-            Toggle("使う", isOn: $fx.comp)
-            Knob(title: "かかり始め（dB）", value: $fx.threshold, range: -48...0)
-            Knob(title: "強さ（比率）", value: $fx.ratio, range: 1...20)
-            Knob(title: "持ち上げ（dB）", value: $fx.makeup, range: 0...18)
-        }
-    }
-}

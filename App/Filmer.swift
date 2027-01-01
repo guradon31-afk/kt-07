@@ -164,7 +164,7 @@ final class Filmer {
         Task {
             var note = "中止しました", ok = false
             do {
-                let wav = p.tracks.isEmpty ? nil : await editor.export(range: range)
+                let wav = p.tracks.isEmpty || s.format == .gif ? nil : await editor.export(range: range)
                 if wav == nil, let m = editor.message { editor.message = nil; if m != "鳴っているトラックがありません" { throw AppError(m) } }
                 stage = "映像を作っています"
                 let report: @Sendable (Double, Double) -> Void = { v, f in Task { @MainActor in self.move(gate, v, f) } }
@@ -190,21 +190,28 @@ final class Filmer {
 }
 
 private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, part span: ClosedRange<Double>?, wav: URL?, gate: Scribe.Gate, report: @escaping @Sendable (Double, Double) -> Void) async throws -> URL {
-    let scene = Stage(p), c = s.encoding
-    let sound = try wav.map { try aac($0, kbps: c.audio) }
-    let length = span.map { $0.upperBound - $0.lowerBound } ?? max(scene.length, Double(sound?.samples ?? 0) / sampleRate), first = span?.lowerBound ?? 0
+    let scene = Stage(p), c = s.encoding, kind = s.format, shape = kind == .gif ? s.small : s
+    let sound = try wav.flatMap { u in kind == .mp4 ? try aac(u, kbps: c.audio) : nil }
+    let heard = try sound?.samples ?? wav.map { Int(try AVAudioFile(forReading: $0).length) } ?? 0
+    let length = span.map { $0.upperBound - $0.lowerBound } ?? max(scene.length, Double(heard) / sampleRate), first = span?.lowerBound ?? 0
     guard !scene.rows.isEmpty else { throw AppError("映すものがありません") }
     guard length > 0, length < 3600 else { throw AppError("長さが0か、1時間を超えています") }
-    let frames = max(1, Int((length * Double(s.fps)).rounded(.up)))
-    let reel = Reel(limitMB: max(200, min(800, MediaIO.freeMemory / 3)), fps: s.fps)
+    let frames = max(1, Int((length * Double(shape.fps)).rounded(.up)))
+    let reel = Reel(limitMB: max(200, min(800, MediaIO.freeMemory / 3)), fps: shape.fps)
     reel.alive = { gate.pass() }
     await reel.open(p.shownMedia, in: dir)
     try FileManager.default.createDirectory(at: Filmer.folder, withIntermediateDirectories: true)
-    let safe = p.name.replacingOccurrences(of: "/", with: "-") + (span.map { String(format: "_%.1f-%.1f秒", $0.lowerBound, $0.upperBound) } ?? ""), part = Filmer.folder.appendingPathComponent("書き出し中.mp4")
+    let safe = p.name.replacingOccurrences(of: "/", with: "-") + (span.map { String(format: "_%.1f-%.1f秒", $0.lowerBound, $0.upperBound) } ?? "")
+    let part = Filmer.folder.appendingPathComponent("書き出し中." + kind.file), to = Filmer.folder.appendingPathComponent((safe.isEmpty ? "video" : safe) + "." + kind.file)
     let stats = FileManager.default.temporaryDirectory.appendingPathComponent("stats-\(UUID().uuidString)")
     defer {
         try? FileManager.default.removeItem(at: part)
         for e in ["", ".mbtree", ".temp", ".mbtree.temp"] { try? FileManager.default.removeItem(atPath: stats.path + e) }
+    }
+    if kind != .mp4 {
+        try await ribbon(s, shape, kind, scene, reel, first: first, frames: frames, length: length, wav: wav, part: part, gate: gate, report: report)
+        try? FileManager.default.removeItem(at: to); try FileManager.default.moveItem(at: part, to: to)
+        return to
     }
     let passes = c.x264 && c.mode == .twoPass ? [1, 2] : [0]
     let canvas = Still(s.width, s.height), cw = Double(s.width), ch = Double(s.height), began = Date()
@@ -239,8 +246,48 @@ private func film(_ p: Project, _ dir: URL, _ s: VideoSettings, part span: Close
             try mp4.close(samples: sound?.samples ?? 0)
         }
     }
-    let to = Filmer.folder.appendingPathComponent((safe.isEmpty ? "video" : safe) + ".mp4")
     try? FileManager.default.removeItem(at: to)
     try FileManager.default.moveItem(at: part, to: to)
     return to
+}
+
+/// MP4以外（透過できる動画とGIF）の書き出し
+private func ribbon(_ s: VideoSettings, _ shape: VideoSettings, _ kind: Output, _ scene: Stage, _ reel: Reel, first: Double, frames: Int, length: Double, wav: URL?, part: URL, gate: Scribe.Gate, report: @escaping @Sendable (Double, Double) -> Void) async throws {
+    let w = shape.width, h = shape.height, clear = s.clear == true, cw = Double(w), ch = Double(h), began = Date()
+    let one = Still(w, h), two = clear ? Still(w, h) : one
+    func frame(_ f: Int, mult: Bool) throws -> [UInt8] {
+        let list = scene.layers(first + (Double(f) + 0.5) / Double(shape.fps)), out: [UInt8]
+        let paint: (Still) -> Void = { d in d.draw(list) { reel.frame($0, cw, ch, wait: true) } }
+        if clear { out = Still.matte(mult: mult, (one, two), draw: paint) }
+        else { one.fill(s); paint(one); var b = [UInt8](repeating: 0, count: w * h * 4); kp_rgba(one.image, &b, Int32(w * 4)); out = b }
+        if let e = reel.error { throw e }
+        return out
+    }
+    func step(_ f: Int) { if f % 2 == 1 || f == frames - 1 { report(Double(f + 1) / Double(frames), Double(f + 1) / max(0.1, Date().timeIntervalSince(began))) } }
+    try? FileManager.default.removeItem(at: part)
+    if kind == .gif {
+        let g = s.gif ?? GifShape()
+        guard let pen = kg_open(part.path, Int32(w), Int32(h), g.loop ? 1 : 0) else { throw AppError("ファイルを書けません") }
+        var open = true; defer { if open { _ = kg_close(pen) } }
+        for f in 0..<frames {
+            if !gate.pass() { throw CancellationError() }
+            try autoreleasepool {
+                let p = try frame(f, mult: false)
+                if kg_add(pen, p, Int32(w * 4), GifShape.delay(f, shape.fps), clear ? 1 : 0, g.dither ? 1 : 0) == 0 { throw AppError("GIFを書けません。空き容量を確かめてください") }
+            }
+            step(f)
+        }
+        open = false
+        if kg_close(pen) == 0 { throw AppError("GIFを書けません。空き容量を確かめてください") }
+        return
+    }
+    let tape = try Weaver(part, w: w, h: h, prores: kind == .prores, rate: shape.fps, wav: wav, kbps: s.encoding.audio)
+    do {
+        for f in 0..<frames {
+            if !gate.pass() { throw CancellationError() }
+            try autoreleasepool { try tape.add(try frame(f, mult: true), at: CMTime(value: CMTimeValue(f), timescale: CMTimeScale(shape.fps))) }
+            step(f)
+        }
+        try await tape.close(CMTime(value: CMTimeValue(frames), timescale: CMTimeScale(shape.fps)))
+    } catch { tape.stop(); throw error }
 }

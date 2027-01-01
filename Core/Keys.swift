@@ -159,6 +159,8 @@ struct Look: Codable, Equatable {
     var across = 1, down = 1                // 並べる数
     var filters: [Filter]?                  // 上から順に重ねがけする効果
     var smear: Smear?                       // 動きの尾（モーションブラー）
+    var added: [Basic]?                     // 一覧に足した効果
+    var resting: [Basic]?                   // 切ってある効果
     var chain: [Filter] { (filters ?? []).filter(\.on) }
     /// 画素の計算が要るか
     var paints: Bool { bright != 0 || contrast != 1 || saturation != 1 || hue != 0 || mono || blur > 0 || mosaic > 0 || key }

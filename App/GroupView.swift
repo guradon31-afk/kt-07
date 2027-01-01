@@ -59,12 +59,11 @@ struct SmearSection: View {
     }
     var body: some View {
         Section {
-            Toggle("モーションブラー", isOn: bind(\.on))
-            if look.smear?.on == true {
+            Group {
                 Knob(title: "間隔（長いほど残る）", value: bind(\.span), range: 0.1...25)
                 Stepper("重ねる枚数：\(look.smear?.count ?? 24)", value: bind(\.count), in: 8...64, step: 4)
                 Toggle("残像にする（今の絵ははっきり描く）", isOn: bind(\.ghost))
             }
-        } footer: { if look.smear?.on == true { Text("位置・大きさ・回転の動きに尾が付きます。枚数が少ないと尾が段になり、多いと重くなります。再生中のプレビューは粗く表示します") } }
+        } footer: { Group { Text("位置・大きさ・回転の動きに尾が付きます。枚数が少ないと尾が段になり、多いと重くなります。再生中のプレビューは粗く表示します") } }
     }
 }

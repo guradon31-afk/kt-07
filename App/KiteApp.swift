@@ -20,7 +20,6 @@ struct ProjectList: View {
     @State private var crashed: String?
     @State private var told = false
     @State private var about = false
-    @State private var name = ""
     @State private var doomed: Project?
     var body: some View {
         NavigationStack(path: $path) {
@@ -28,7 +27,7 @@ struct ProjectList: View {
                 NavigationLink(value: p.id) {
                     VStack(alignment: .leading) {
                         Text(p.name)
-                        Text("\(p.tracks.count)トラック・素材\(p.clips.count)個").font(.caption).foregroundStyle(.secondary)
+                        Text((p.voiceOnly == true ? "音声だけ" : "動画 \(p.video.width)×\(p.video.height)") + "・\(p.tracks.count)トラック・素材\(p.clips.count)個").font(.caption).foregroundStyle(.secondary)
                     }
                 }
                 .swipeActions { Button("削除", role: .destructive) { doomed = p } }
@@ -39,19 +38,17 @@ struct ProjectList: View {
             .navigationTitle("プロジェクト")
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) { Button("ライセンス", systemImage: "info.circle") { about = true } }
-                ToolbarItem(placement: .topBarTrailing) { Button("新規", systemImage: "plus") { name = ""; naming = true } }
+                ToolbarItem(placement: .topBarTrailing) { Button("新規", systemImage: "plus") { naming = true } }
             }
             .sheet(isPresented: $about) { LicenseView() }
             .navigationDestination(for: UUID.self) { id in
                 EditorHost(id: id)
             }
-            .alert("新しいプロジェクト", isPresented: $naming) {
-                TextField("名前", text: $name)
-                Button("作成") {
-                    let p = Project(name: name.isEmpty ? "無題" : name)
+            .sheet(isPresented: $naming) {
+                SetupSheet(title: "新しいプロジェクト", verb: "作成") { name, only, video in
+                    var p = Project(name: name.isEmpty ? "無題" : name); p.video = video; p.voiceOnly = only ? true : nil
                     try? Files.save(p); items = Files.all(); path = [p.id]
                 }
-                Button("キャンセル", role: .cancel) {}
             }
             .alert("素材ごと削除しますか？", isPresented: Binding(get: { doomed != nil }, set: { if !$0 { doomed = nil } })) {
                 Button("削除", role: .destructive) {
@@ -91,12 +88,13 @@ struct EditorView: View {
     let editor: Editor
     @State private var tab = 0
     @State private var filming = false
+    @State private var setting = false
     @State private var exported: URL?
     private let clock = Timer.publish(every: 0.1, on: .main, in: .common).autoconnect()
     var body: some View {
         VStack(spacing: 0) {
             Picker("画面", selection: $tab) {
-                Text("素材").tag(0); Text("トラック").tag(1); Text("配置").tag(4); Text("ロール").tag(2); Text("ミキサー").tag(3); Text("映像").tag(5)
+                Text("素材").tag(0); Text("トラック").tag(1); Text("配置").tag(4); Text("ロール").tag(2); Text("ミキサー").tag(3); if editor.project.voiceOnly != true { Text("映像").tag(5) }
             }
             .pickerStyle(.segmented).padding(8)
             Group {
@@ -125,7 +123,9 @@ struct EditorView: View {
                         let i = editor.pickedItems; guard let a = i.map(\.beat).min(), let b = i.map({ $0.beat + $0.length }).max(), b > a else { return }
                         let ids = editor.picked; Task { exported = await editor.export(range: a...b, only: ids) }
                     }.disabled(editor.picked.isEmpty)
-                    Button("動画（MP4）…", systemImage: "film") { filming = true }
+                    if editor.project.voiceOnly != true { Button("動画・GIF…", systemImage: "film") { filming = true } }
+                    Divider()
+                    Button("プロジェクトの設定…", systemImage: "gearshape") { setting = true }
                 }
             }
         }
@@ -136,6 +136,13 @@ struct EditorView: View {
             Button("OK") {}
         } message: { Text(editor.message ?? "") }
         .sheet(isPresented: $filming) { FilmSheet(editor: editor) }
+        .sheet(isPresented: $setting) {
+            let p = editor.project
+            SetupSheet(title: "プロジェクトの設定", verb: "完了", name: p.name, only: p.voiceOnly == true, video: p.video) { name, only, video in
+                editor.edit { if !name.isEmpty { $0.name = name }; $0.voiceOnly = only ? true : nil; $0.video = video }
+                if only, tab == 5 { tab = 4 }
+            }
+        }
         .sheet(isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
             VStack(spacing: 20) {
                 Text("WAVを書き出しました").font(.headline)

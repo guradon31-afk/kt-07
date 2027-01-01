@@ -68,7 +68,6 @@ private struct EQPanel: View {
 
     private var top: some View {
         HStack(spacing: 12) {
-            Toggle("使う", isOn: $eq.on).labelsHidden()
             Menu {
                 Section("パート別") { ForEach(EQ.parts.indices, id: \.self) { i in Button(EQ.parts[i].name) { load(EQ.parts[i].bands) } } }
                 Section("基本") {

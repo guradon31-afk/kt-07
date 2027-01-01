@@ -17,6 +17,7 @@ final class Reel: @unchecked Sendable {
     /// 動画1本の読み取り役。続きを読むときは開き直さない
     private final class Tape {
         let asset: AVURLAsset, track: AVAssetTrack, w: Int, h: Int, turn: Int
+        var clear = false           // 透明な所がある
         let gate = NSLock()
         var light = false
         var reader: AVAssetReader?, output: AVAssetReaderTrackOutput?, spare: CMSampleBuffer?, next = -1, used = 0
@@ -50,7 +51,7 @@ final class Reel: @unchecked Sendable {
             if lock.withLock({ tapes[m.id].map { $0.light || !light } ?? false }) { continue }
             let a = AVURLAsset(url: light ? Proxy.url(m.id, dir) : dir.appendingPathComponent(m.file))
             guard let t = try? await a.loadTracks(withMediaType: .video).first, let (size, turn) = try? await t.load(.naturalSize, .preferredTransform) else { continue }
-            let tape = Tape(a, t, size, turn); tape.light = light
+            let tape = Tape(a, t, size, turn); tape.light = light; tape.clear = m.clear == true && !light
             lock.withLock {
                 tapes[m.id] = tape
                 for (k, v) in parts where k.media == m.id { total -= v.bytes; parts[k] = nil }
@@ -139,7 +140,7 @@ final class Reel: @unchecked Sendable {
         if t.next != k.part || t.reader == nil {
             t.close(); trim(except: t)
             let r = try AVAssetReader(asset: t.asset)
-            let o = AVAssetReaderTrackOutput(track: t.track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+            let o = AVAssetReaderTrackOutput(track: t.track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: t.clear ? kCVPixelFormatType_32BGRA : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
             o.alwaysCopiesSampleData = false
             r.add(o); r.timeRange = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: 60_000), duration: .positiveInfinity)
             guard r.startReading() else { throw r.error ?? AppError("動画を読めません") }
@@ -162,6 +163,14 @@ final class Reel: @unchecked Sendable {
                 if let l = out.last, at - l.at < 0.7 / fps { return false }
                 guard let img = CMSampleBufferGetImageBuffer(b) else { return false }
                 CVPixelBufferLockBaseAddress(img, .readOnly); defer { CVPixelBufferUnlockBaseAddress(img, .readOnly) }
+                if t.clear {
+                    guard let b = CVPixelBufferGetBaseAddress(img)?.assumingMemoryBound(to: UInt8.self) else { return false }
+                    let w = Int32(CVPixelBufferGetWidth(img)), h = Int32(CVPixelBufferGetHeight(img)); var a: Int32 = 0, c: Int32 = 0
+                    kp_size(w, h, Int32(k.level), Int32(t.turn), &a, &c)
+                    let p = Still(Int(a), Int(c), alpha: true), mode = CVBufferCopyAttachment(img, kCVImageBufferAlphaChannelModeKey, nil) as? String
+                    kp_import4(b, Int32(CVPixelBufferGetBytesPerRow(img)), w, h, Int32(k.level), Int32(t.turn), mode == (kCVImageBufferAlphaChannelMode_StraightAlpha as String) ? 1 : 0, p.image)
+                    out.append((at, p)); return false
+                }
                 guard let y = CVPixelBufferGetBaseAddressOfPlane(img, 0)?.assumingMemoryBound(to: UInt8.self), let uv = CVPixelBufferGetBaseAddressOfPlane(img, 1)?.assumingMemoryBound(to: UInt8.self) else { return false }
                 let w = Int32(CVPixelBufferGetWidth(img)), h = Int32(CVPixelBufferGetHeight(img)); var a: Int32 = 0, c: Int32 = 0
                 kp_size(w, h, Int32(k.level), Int32(t.turn), &a, &c)

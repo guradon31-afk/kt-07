@@ -51,6 +51,14 @@ final class Still {
         func k(_ v: Double) -> UInt8 { UInt8(max(16, min(240, v.rounded()))) }
         kp_fill(image, k(16 + 219 * y), k(128 + 224 * (b - y) / 1.8556), k(128 + 224 * (r - y) / 1.5748))
     }
+    /// プレビュー用の背景。透明なら市松模様にする
+    func back(_ s: VideoSettings) { if s.clear == true { kp_checker(image, Int32(max(4, h / 36))) } else { fill(s) } }
+    /// 黒と白の背景に描いて比べ、透明度つきのRGBAにする
+    static func matte(mult: Bool, _ pair: (Still, Still), draw: (Still) -> Void) -> [UInt8] {
+        kp_fill(pair.0.image, 16, 128, 128); kp_fill(pair.1.image, 235, 128, 128); draw(pair.0); draw(pair.1)
+        var out = [UInt8](repeating: 0, count: pair.0.w * pair.0.h * 4); kp_matte(pair.0.image, pair.1.image, &out, Int32(pair.0.w * 4), mult ? 1 : 0)
+        return out
+    }
     /// find には素材の映像を返してもらう。なければその層は描かない
     func draw(_ layers: [Layer], threads: Int = 4, find: (Layer) -> (Still, Double, Double)?) {
         let cw = Double(w), ch = Double(h)

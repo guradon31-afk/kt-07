@@ -71,17 +71,24 @@ enum Drawing {
         return CGImage(width: p.w, height: p.h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: p.w * 4, space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     }
 
+    /// 透明度つきの画像。色に透明度は掛かっていない
+    static func clearImage(_ rgba: [UInt8], _ w: Int, _ h: Int) -> CGImage? {
+        guard let space = CGColorSpace(name: CGColorSpace.sRGB), let from = CGDataProvider(data: Data(rgba) as CFData) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: from, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
     /// その時刻の画面を、書き出しと同じ大きさの画像にする
     static func snapshot(_ p: Project, _ dir: URL, at t: Double, png: Bool) async throws -> URL {
         let s = p.video, reel = Reel(limitMB: max(100, min(400, MediaIO.freeMemory / 4)), fps: 60)
         await reel.open(p.shownMedia, in: dir)
-        let c = Still(s.width, s.height); c.fill(s)
-        c.draw(Stage(p).layers(t)) { reel.frame($0, Double(s.width), Double(s.height), wait: true) }
+        let c = Still(s.width, s.height), list = Stage(p).layers(t); var cut: CGImage?
+        let paint: (Still) -> Void = { d in d.draw(list) { reel.frame($0, Double(s.width), Double(s.height), wait: true) } }
+        if s.clear == true, png { cut = clearImage(Still.matte(mult: false, (c, Still(s.width, s.height)), draw: paint), c.w, c.h) } else { c.fill(s); paint(c) }
         if let e = reel.error { throw e }
         try FileManager.default.createDirectory(at: Filmer.folder, withIntermediateDirectories: true)
         let name = p.name.replacingOccurrences(of: "/", with: "-"), ms = Int((t * 1000).rounded())
         let to = Filmer.folder.appendingPathComponent(String(format: "%@_%d-%02d-%03d.%@", name.isEmpty ? "frame" : name, ms / 60000, ms / 1000 % 60, ms % 1000, png ? "png" : "jpg"))
-        guard let i = image(c), let d = png ? UIImage(cgImage: i).pngData() : UIImage(cgImage: i).jpegData(compressionQuality: 0.95) else { throw AppError("画像を作れませんでした") }
+        guard let i = cut ?? image(c), let d = png ? UIImage(cgImage: i).pngData() : UIImage(cgImage: i).jpegData(compressionQuality: 0.95) else { throw AppError("画像を作れませんでした") }
         try d.write(to: to, options: .atomic)
         return to
     }

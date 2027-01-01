@@ -23,6 +23,7 @@ struct Media: Codable, Equatable, Identifiable {
     var made = false            // 加工で作った音（一覧には出さない）
     var still = false           // 画像
     var silent = false          // 音が入っていない
+    var clear: Bool?            // 透明な所がある映像
     var origin: UUID?           // 声だけを抜き出したときの、元の動画
     var hasSound: Bool { !made && !still && !silent }
 }
@@ -70,6 +71,8 @@ struct Effects: Codable, Hashable {
     var order = FX.standard     // かける順番
     var comp = false
     var threshold = -18.0, ratio = 3.0, makeup = 0.0
+    var added: [FX]?            // 一覧に足したもの
+    var resting: [FX]?          // 切ってあるもの（切り替えを持たない効果だけ）
 }
 
 struct Track: Codable, Equatable, Identifiable {
@@ -104,6 +107,7 @@ struct Track: Codable, Equatable, Identifiable {
         var a = self, b = o
         for k in [\Track.volume, \Track.pan] { a[keyPath: k] = 0; b[keyPath: k] = 0 }
         for k in [\Track.mute, \Track.solo] { a[keyPath: k] = false; b[keyPath: k] = false }
+        a.fx.added = nil; b.fx.added = nil
         a.sends = []; b.sends = []; a.toMaster = true; b.toMaster = true
         a.name = ""; b.name = ""; a.video = TrackVideo(); b.video = TrackVideo()
         return a == b
@@ -125,6 +129,8 @@ struct Project: Codable, Equatable, Identifiable {
     var peak = Peak()           // マスターのリミッター
     var max = LoudMax()
     var masterOrder = FX.master
+    var voiceOnly: Bool?        // 映像を使わない
+    var masterAdded: [FX]?, masterResting: [FX]?
     var overlap = Overlap.crossfade
     var timebase = Timebase.position
     var video = VideoSettings()
@@ -165,7 +171,7 @@ struct Project: Codable, Equatable, Identifiable {
     }
 
     var masterFX: MasterFX {
-        get { MasterFX(eq: eq, ott: ott, shock: shock, peak: peak, max: max, order: masterOrder) }
+        get { MasterFX(eq: eq, ott: ott, shock: masterResting?.contains(.shock) == true ? Shock() : shock, peak: peak, max: max, order: masterOrder) }
         set { eq = newValue.eq; ott = newValue.ott; shock = newValue.shock; peak = newValue.peak; max = newValue.max; masterOrder = newValue.order }
     }
     /// マスター音量。音圧アップの後に掛かる

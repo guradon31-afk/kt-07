@@ -89,6 +89,7 @@ enum MediaIO {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let ext = url.pathExtension.isEmpty ? "mov" : url.pathExtension
+        if let m = try await Flipbook.add(url, to: dir) { return m }
         let file = UUID().uuidString + "." + ext, dest = dir.appendingPathComponent(file)
         try FileManager.default.copyItem(at: url, to: dest)
         do {
@@ -101,8 +102,8 @@ enum MediaIO {
             let sound = try await !asset.loadTracks(withMediaType: .audio).isEmpty
             let video = try await !asset.loadTracks(withMediaType: .video).isEmpty
             guard video || sound else { throw AppError("映像も音声も入っていません") }
-            let sec = try await asset.load(.duration).seconds
-            return Media(name: url.deletingPathExtension().lastPathComponent, file: file, duration: sec, hasVideo: video, silent: !sound)
+            let sec = try await asset.load(.duration).seconds, clear = try await !asset.loadTracks(withMediaCharacteristic: .containsAlphaChannel).isEmpty
+            return Media(name: url.deletingPathExtension().lastPathComponent, file: file, duration: sec, hasVideo: video, silent: !sound, clear: clear ? true : nil)
         } catch { try? FileManager.default.removeItem(at: dest); throw error }
     }
 
