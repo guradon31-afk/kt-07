@@ -322,6 +322,36 @@ final class Editor {
         guard let a, let b, b > a else { message = "音声か、MIDIのトラックを選んでください"; return }
         setRange(a...b)
     }
+    /// まだプロジェクトに入れていない、切り出しのもとになる音
+    @ObservationIgnored var loose: [Media] = []
+    /// 置いてある音声を、セリフや五十音に切り出すための材料にする。範囲があれば、重なる所だけ
+    func material(lines: Bool) async -> Material? {
+        let all = project.tracks.flatMap(\.items).filter { targets(project).contains($0.id) && !$0.isEmpty }.sorted { $0.beat < $1.beat }, r = range
+        let hit = r.map { r in all.filter { $0.beat < r.upperBound - 1e-6 && $0.beat + $0.length > r.lowerBound + 1e-6 } } ?? all
+        guard let whole = hit.first else { message = "切り出したい音声をタップで選んでください"; return nil }
+        if hit.count > 1 { message = "切り出す音声は、1つだけ選んでください"; return nil }
+        var i = whole
+        if let r { i = project.pieces(whole, at: [r.lowerBound, r.upperBound]).first { $0.beat >= r.lowerBound - 1e-6 && $0.beat + $0.length <= r.upperBound + 1e-6 } ?? whole }
+        if playing { toggle() }
+        let src = EarSource(project: project, item: i, dir: dir), sec = src.seconds, k = i.take
+        var name = k.name
+        if name.isEmpty, let c = project.clips.first(where: { $0.id == k.clip }) { name = c.name }
+        if name.isEmpty, let m = project.media.first(where: { $0.id == k.media }) { name = m.name }
+        if name.isEmpty { name = "音声" }
+        guard sec > 0.1 else { message = "短すぎて切り出せません"; return nil }
+        if let p = src.plain, let g = project.region(k), let m = project.media.first(where: { $0.id == g.media }) {
+            return Material(media: m, clip: Clip(name: name, media: m.id, start: p.from, vowel: p.from, end: min(m.duration, p.from + sec)), lines: lines)
+        }
+        // 速さや音程を変えてあるものは、聞こえるとおりの音を作ってから切り出す
+        guard sec <= 600 else { message = "速さや音程を変えた音声は、10分までです。上の目盛りをなぞって範囲を決めてください"; return nil }
+        busy = true; defer { busy = false }
+        let file = "made-\(UUID().uuidString).wav", to = dir.appendingPathComponent(file)
+        do {
+            let n = try await Task.detachedValue { () async throws -> Double in let s = try await src.wave(); return try saveSound(Stereo(l: s.l, r: s.r), to) }
+            let m = Media(name: name, file: file, duration: n, hasVideo: false, made: true); loose.append(m)
+            return Material(media: m, lines: lines)
+        } catch { message = "音声を読み込めませんでした: \(error.localizedDescription)"; return nil }
+    }
     @discardableResult
     func newTrack(audio: Bool) -> UUID {
         let n = project.tracks.count + 1, t = audio ? Track(name: "音声\(n)", mode: .items) : Track(name: "MIDI \(n)", mode: .synth)

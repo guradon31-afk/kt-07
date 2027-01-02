@@ -31,6 +31,7 @@ struct ArrangeView: View {
     @State private var box: CGRect?
     @State private var sheet: Sheet?
     @State private var cutting: Clip?
+    @State private var spelling: Material?      // セリフや五十音に切り出すもの
     @State private var settings: Track?
     @State private var fx: Track?
     @State private var harmony: Track?
@@ -94,6 +95,7 @@ struct ArrangeView: View {
             }
         }
         .fullScreenCover(item: $voice) { d in ItemVoiceEditor(editor: editor, draft: d) }
+        .sheet(item: $spelling) { m in KanaSheet(editor: editor, from: m) }
         .sheet(item: $cutting) { c in ClipEditor(editor: editor, clip: c) }
         .sheet(item: $settings) { t in TrackSettings(editor: editor, id: t.id) }
         .sheet(item: $harmony) { t in HarmonySheet(editor: editor, track: t) }
@@ -242,6 +244,8 @@ struct ArrangeView: View {
                     Section("素材にする") {
                         Button("今すぐ素材にする", systemImage: "waveform.badge.plus") { Task { await editor.quickClips() } }
                         Button("波形を見ながら切り出す", systemImage: "waveform.path") { cutting = editor.clipFromItem() }
+                        Button("セリフごとに切り出す", systemImage: "text.bubble") { Task { spelling = await editor.material(lines: true) } }
+                        Button("五十音に切り抜く", systemImage: "character.book.closed.ja") { Task { spelling = await editor.material(lines: false) } }
                     }
                     Button("選んだものの長さを範囲にする", systemImage: "arrow.left.and.right") { editor.rangeFromPicked() }
                 }

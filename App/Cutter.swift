@@ -126,6 +126,7 @@ enum Cutter {
 struct Material: Identifiable {
     var media: Media
     var clip: Clip?
+    var lines = false           // 五十音ではなく、セリフごとに分ける
     var id: UUID { clip?.id ?? media.id }
     var name: String { clip?.name ?? media.name }
 }
@@ -133,7 +134,7 @@ struct Material: Identifiable {
 extension Editor {
     /// 音の入ったファイルと、その映像があるファイル
     private func files(_ c: Clip) -> (sound: Media, film: Media?)? {
-        guard let m = project.media.first(where: { $0.id == c.media }) else { return nil }
+        guard let m = project.media.first(where: { $0.id == c.media }) ?? loose.first(where: { $0.id == c.media }) else { return nil }
         return (m, m.hasVideo ? m : project.media.first { $0.id == m.origin && $0.hasVideo })
     }
     /// 素材を、使う範囲だけの新しいファイルにする。元の動画や音声とのつながりは残さない。すでに独立しているものはそのまま返す
@@ -143,7 +144,7 @@ extension Editor {
             for c in list {
                 guard let f = files(c) else { throw AppError("元のファイルがありません") }
                 done += 1
-                if f.sound.made, c.start < 0.0005, c.end > f.sound.duration - 0.0005 { out.append(c); continue }
+                if f.sound.made, !loose.contains(where: { $0.id == f.sound.id }), c.start < 0.0005, c.end > f.sound.duration - 0.0005 { out.append(c); continue }
                 let a = c.start, b = c.end, from = home.appendingPathComponent(f.sound.file), film = f.film.map { home.appendingPathComponent($0.file) }, id = UUID().uuidString, now = Double(done - 1) / Double(list.count)
                 let (file, ok) = try await Task.detachedValue { () async throws -> (String, Bool) in
                     if !step(now) { throw CancellationError() }
@@ -195,7 +196,8 @@ extension Editor {
     func extract(_ m: Media, keep: @escaping (Double) -> Bool) async throws -> [Media] {
         let film = m.hasVideo ? m : project.media.first { $0.id == m.origin && $0.hasVideo }
         let list = try await parts(m, film, name: m.name, made: m.made, keep: keep)
-        edit { $0.media += list }
+        // 素材から作ったものは、使うまで一覧に入れない
+        if m.made { loose += list } else { edit { $0.media += list } }
         return list
     }
     /// 切り出した素材を声と伴奏に分け、同じフォルダに新しい素材として加える

@@ -140,7 +140,7 @@ struct ToolMenu: View {
     var body: some View {
         Menu {
             Button("ボーカル除去・抽出（vocalとinstに分ける）", systemImage: "waveform.path.ecg", action: extract)
-            Button("五十音に切り抜く", systemImage: "character.book.closed.ja", action: spell)
+            Button("セリフごと・五十音に切り出す", systemImage: "character.book.closed.ja", action: spell)
         } label: { Image(systemName: "wand.and.stars").frame(width: 30, height: 30) }.buttonStyle(.borderless).accessibilityLabel("素材作りの道具")
     }
 }
