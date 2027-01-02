@@ -403,7 +403,11 @@ struct Stage {
         return Array(all[k...])
     }
     private func every(_ t: Double, _ most: Int) -> [Layer] {
-        sorted(rows.compactMap { r -> (layer: Layer, camera: UUID?)? in
+        // 一瞬だけ前の映像に戻る切り替えがあれば、それより下は切り替わる直前の姿にする
+        let now = t; var back: (at: Double, under: Int)?
+        for (i, r) in rows.enumerated() { if let o = r.object, o.kind == .cross, let c = cue(r, t), let k = o.cross.glance(t - c.start, length: c.end - c.start, fps: Double(settings.fps)) { back = (c.start + k - 0.02, i) } }
+        return sorted(rows.enumerated().compactMap { i, r -> (layer: Layer, camera: UUID?)? in
+            let t = back.map { i < $0.under ? $0.at : now } ?? now
             guard let c = cue(r, t) else { return nil }
             if r.object?.kind == .cross { return (form(r, c, t), nil) }
             let g = groups.isEmpty ? [] : owners(r.object?.layer ?? 0, track: r.object == nil, t)

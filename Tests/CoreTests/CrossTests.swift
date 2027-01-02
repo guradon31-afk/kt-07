@@ -45,6 +45,25 @@ final class CrossTests: XCTestCase {
         let t = a.table(), u = a.table(); XCTAssertEqual(t.rows, u.rows); XCTAssertEqual(t.cells, u.cells); XCTAssertEqual(t.tint, u.tint)
         let q = picture(160, 90); q.glitch(Glitch(spread: 3, tint: 30, seed: 1), threads: 5); Still(2, 2).glitch(a, threads: 3)
     }
+    func testRush() throws {
+        let c = Cross(kind: .rush)
+        // 手本を測った流れの量（60分の1秒のコマ、画面の幅に対する割合）
+        for (f, v) in [(28.0, 0.018), (36, 0.08), (40, 0.127), (44, 0.197), (48, 0.32)] { XCTAssertEqual(c.warp(0.5 * (f - 20) / 46).slide!.shift, v, accuracy: 0.05, "\(f)") }
+        for (f, v) in [(70.0, 0.19), (76, 0.09), (82, 0.033), (86, 0.017)] { XCTAssertEqual(-c.warp(0.5 + 0.5 * (f - 66) / 42).slide!.shift, v, accuracy: 0.02, "\(f)") }
+        XCTAssertGreaterThan(c.warp(0.5 * 35 / 46).lens, 100); XCTAssertLessThan(c.warp(0.2).lens, 0.01)
+        XCTAssertEqual(Cross(kind: .rush, back: true).warp(0.3).slide!.shift, -c.warp(0.3).slide!.shift)
+        XCTAssertGreaterThan(Shard.set(25, 1).count, 15); XCTAssertEqual(Shard.set(25, 1).map(\.y), Shard.set(27, 1).map(\.y)); XCTAssertTrue(Shard.set(25, 0).isEmpty); XCTAssertLessThan(Shard.set(104, 1).count, 8)
+        // 横へ流すだけなら、絵はそのままずれる
+        let p = Still(160, 90), q = Still(160, 90); kp_fill(p.image, 60, 128, 128); kp_patch(p.image, 0.5, 0, 0.75, 1, 200, 128, 128)
+        kp_slide(p.image, 0.25, 0, [0, 0, 0], q.image, 0, 1); XCTAssertEqual(Int(q.bytes[45 * 160 + 60]), 200, accuracy: 1); XCTAssertEqual(Int(q.bytes[45 * 160 + 30]), 60, accuracy: 1); XCTAssertEqual(Int(q.bytes[45 * 160 + 100]), 60, accuracy: 1)
+        for n in [1, 3] { for i in 0..<n { kp_slide(p.image, -3.7, 0.9, [5, -5, 0.3], q.image, Int32(i), Int32(n)) } }
+        // 一瞬だけ前の映像に戻る。ほかの瞬間は、次の映像のまま
+        var s = Project(name: "a"); s.tempo[0].bpm = 60; s.video.fps = 30
+        var a = VisualObject(name: "a", kind: .shape, layer: 1, beat: 0, length: 4), b = a, x = a, top = a; b.id = UUID(); b.beat = 4; x.id = UUID(); x.kind = .cross; x.layer = 2; x.beat = 3; x.length = 2; x.cross.kind = .rush; top.id = UUID(); top.layer = 3; top.beat = 4; a.name = "x"; s.objects = [a, b, x, top]
+        func seen(_ p: Project) -> [UUID] { let g = Stage(p); return (0..<30).map { g.layers(4 + (Double($0) + 0.5) / 30)[0].track } }
+        XCTAssertEqual(seen(s).filter { $0 == a.id }.count, 1); XCTAssertEqual(Stage(s).layers(4.2).last?.track, top.id)
+        s.objects[2].cross.flash = false; XCTAssertFalse(seen(s).contains(a.id)); XCTAssertEqual(try decodeProject(JSONEncoder().encode(s)), s)
+    }
     func testStage() throws {
         var p = Project(name: "a"); p.tempo[0].bpm = 60
         var a = VisualObject(name: "a", kind: .shape, layer: 1, beat: 0, length: 4), b = a, c = a, top = a; b.id = UUID(); b.beat = 4; c.id = UUID(); c.kind = .cross; c.layer = 2; c.beat = 3; c.length = 2; top.id = UUID(); top.layer = 3; top.length = 8; a.name = "x"

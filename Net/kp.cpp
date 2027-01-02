@@ -360,6 +360,42 @@ void kp_glitch(kp_image s, const float *rows, int count, const float *cells, int
     }
 }
 
+void kp_slide(kp_image s, double shift, double spread, const float *tint, kp_image d, int index, int parts) {
+    const int w = d.w, h = d.h, hw = w / 2, from = h / 2 * index / parts, to = h / 2 * (index + 1) / parts, n = std::max(1, std::min(w, int(std::lround(spread * w)))); if (w < 4) return;
+    const double go = std::max(-4.0, std::min(4.0, shift)) * w - n / 2; const int base = int(std::floor(go)); const int64_t f = int64_t((go - base) * 256);
+    int off[3], low = 0, top = 0; for (int c = 0; c < 3; c++) { off[c] = -int(std::lround(std::max(-1.f, std::min(1.f, tint[c])) * float(w))); low = std::min(low, off[c]); top = std::max(top, off[c]); }
+    const size_t m = size_t(w + n + 1 + top - low); std::vector<int> at(m); std::vector<int64_t> sum[3]; for (auto &q : sum) q.resize(m + 1); std::vector<int> pu(size_t(hw) + 1), pv(size_t(hw) + 1);
+    for (size_t i = 0; i < m; i++) { int q = int(i) + base + low, t = 2 * w; q %= t; if (q < 0) q += t; at[i] = q < w ? q : t - 1 - q; }
+    auto byte = [](int64_t v) { return uint8_t(v < 0 ? 0 : v > 255 ? 255 : v); }; const int64_t div = int64_t(n) * 256;
+    for (int p = from; p < to; p++) {
+        std::fill(pu.begin(), pu.end(), 0); std::fill(pv.begin(), pv.end(), 0);
+        for (int y = p * 2; y < p * 2 + 2; y++) {
+            const uint8_t *Y = s.y + size_t(y) * w, *U = s.u + size_t(p) * hw, *V = s.v + size_t(p) * hw; uint8_t *o = d.y + size_t(y) * w; const int top8 = 255 * 1024;
+            for (size_t i = 0; i < m; i++) {
+                const int x = at[i], c = std::min(hw - 1, x / 2), l = (Y[x] - 16) * 1192, a = U[c] - 128, b = V[c] - 128;
+                const int R = l + 1836 * b, G = l - 218 * a - 546 * b, B = l + 2163 * a;
+                sum[0][i + 1] = sum[0][i] + (std::max(0, std::min(top8, R)) >> 4); sum[1][i + 1] = sum[1][i] + (std::max(0, std::min(top8, G)) >> 4); sum[2][i + 1] = sum[2][i] + (std::max(0, std::min(top8, B)) >> 4);
+            }
+            for (int x = 0; x < w; x++) {
+                int64_t c[3]; for (int k = 0; k < 3; k++) { const int64_t *q = sum[k].data() + x + off[k] - low; c[k] = ((q[n] - q[0]) * (256 - f) + (q[n + 1] - q[1]) * f) / div; }
+                o[x] = byte(16 + ((c[0] * 187 + c[1] * 629 + c[2] * 63 + 32768) >> 16));
+                pu[size_t(x / 2)] += int(-c[0] * 103 - c[1] * 347 + c[2] * 450); pv[size_t(x / 2)] += int(c[0] * 450 - c[1] * 409 - c[2] * 41);
+            }
+        }
+        for (int x = 0; x < hw; x++) { d.u[size_t(p) * hw + x] = byte(128 + ((pu[size_t(x)] + 131072) >> 18)); d.v[size_t(p) * hw + x] = byte(128 + ((pv[size_t(x)] + 131072) >> 18)); }
+    }
+}
+void kp_patch(kp_image d, double x0, double y0, double x1, double y1, int y, int u, int v) {
+    auto in = [](double t, int n) { return std::max(0, std::min(n, int(std::lround(t * n)))); };
+    const int a = in(x0, d.w), b = in(x1, d.w), c = in(y0, d.h), e = std::max(in(y1, d.h), std::min(d.h, c + 1)); if (b <= a) return;
+    for (int j = c; j < e; j++) memset(d.y + size_t(j) * d.w + a, y, size_t(b - a));
+    const int p = a / 2, q = std::min(d.w / 2, (b + 1) / 2); for (int j = c / 2; j < std::min(d.h / 2, (e + 1) / 2); j++) { memset(d.u + size_t(j) * (d.w / 2) + p, u, size_t(q - p)); memset(d.v + size_t(j) * (d.w / 2) + p, v, size_t(q - p)); }
+}
+void kp_streak(kp_image d, double x0, double y0, double x1, double y1) {
+    auto pull = [&](uint8_t *p, int w, int h) { const int a = std::max(0, std::min(w - 1, int(x0 * w))), b = std::max(a, std::min(w, int(x1 * w))), c = std::max(0, int(y0 * h)), e = std::min(h, std::max(c + 1, int(y1 * h))); for (int y = c; y < e; y++) memset(p + size_t(y) * w + a, p[size_t(y) * w + a], size_t(b - a)); };
+    pull(d.y, d.w, d.h); pull(d.u, d.w / 2, d.h / 2); pull(d.v, d.w / 2, d.h / 2);
+}
+
 void kv_dot(const float *a, const float *b, int n, float *o) { float s[8] = {0}; int i = 0; for (; i + 8 <= n; i += 8) for (int k = 0; k < 8; k++) s[k] += a[i + k] * b[i + k]; float t = 0; for (int k = 0; k < 8; k++) t += s[k]; for (; i < n; i++) t += a[i] * b[i]; *o = t; }
 
 void kp_rgba(kp_image s, uint8_t *out, int stride) {

@@ -40,6 +40,12 @@ typedef struct { double cx, cy, lens, shrink, turn, blur, swirl, gain; } kp_warp
 int kp_smears(const kp_warp *k);
 void kp_bend(kp_image s, const kp_warp *k, int step, kp_image d, int index, int count);
 /// 横の帯ずれと色ずれ。rows は上から下までを等分した段ごとのずれ、cells は across×down の四角ごとに足すずれ、tint は赤・緑・青のずれ。どれも画面の幅を1とし、はみ出した分は反対側から出る
+/// 横へ流す。shift と spread（ぶれの幅）と tint（赤・緑・青のずれ）は画面の幅に対する割合。外にはみ出した所は鏡のように折り返す
+void kp_slide(kp_image s, double shift, double spread, const float *tint, kp_image d, int index, int parts);
+/// 一色の四角を置く。場所は0〜1
+void kp_patch(kp_image d, double x0, double y0, double x1, double y1, int y, int u, int v);
+/// 四角の左端の色を、そのまま右まで引き伸ばす
+void kp_streak(kp_image d, double x0, double y0, double x1, double y1);
 void kp_glitch(kp_image s, const float *rows, int count, const float *cells, int across, int down, const float *tint, kp_image d, int index, int parts);
 /// 色に透明度を掛けたRGBAを取り込む
 void kp_alpha(const uint8_t *rgba, int stride, kp_image d);

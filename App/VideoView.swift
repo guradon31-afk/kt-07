@@ -874,10 +874,11 @@ private struct CrossSection: View {
             Picker("種類", selection: bind(\.kind)) { ForEach(Cross.Kind.allCases) { Text($0.label).tag($0) } }
             Knob(title: "長さ（秒）", value: length, range: 0.1...6, format: "%.2f")
             Knob(title: "強さ", value: bind(\.power), range: 0.1...3, format: "%.2f")
-            Knob(title: c.kind == .glitch ? "色ずれ" : "ブラー", value: bind(\.blur), range: 0...3, format: "%.2f")
+            Knob(title: c.kind == .glitch ? "色ずれ" : c.kind == .rush ? "ブラーと色ずれ" : "ブラー", value: bind(\.blur), range: 0...3, format: "%.2f")
             if c.kind != .glitch {
-                Knob(title: "切り替わった直後の暗さ", value: bind(\.dim), range: 0...3, format: "%.2f")
+                Knob(title: c.kind == .rush ? "色の破片の多さ" : "切り替わった直後の暗さ", value: bind(\.dim), range: 0...3, format: "%.2f")
                 Toggle("向きを逆にする", isOn: bind(\.back))
+                if c.kind == .rush { Toggle("切り替わった後、一瞬だけ前の映像に戻る", isOn: Binding(get: { c.flash != false }, set: { bind(\.flash).wrappedValue = $0 })) }
             }
         } header: { Text("トランジション") } footer: { Text(c.kind.note) }
         Section {
